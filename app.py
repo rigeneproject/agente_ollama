@@ -123,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dots/toggle": lambda p: dots.set_enabled(p.get("id"), bool(p.get("enabled"))),
             "/api/dots/wake": lambda p: dots.wake(p.get("id")),
             "/api/dots/message": lambda p: dots.post_message(p.get("id"), p.get("text")),
+            "/api/dots/stop": lambda p: dots.stop(p.get("id")),
+            "/api/dots/clear": lambda p: dots.clear_chat(p.get("id")),
             "/api/dots/approve": lambda p: dots.resolve_approval(p.get("id"), p.get("approval"), bool(p.get("ok"))),
             "/api/dots/event": lambda p: dots.webhook(p),
             "/api/swarms": lambda p: {"swarm": swarm.save_swarm(p)},

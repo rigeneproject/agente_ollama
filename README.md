@@ -68,6 +68,8 @@ Un dot unisce un modello a un'architettura persistente e guidata dagli eventi:
 6. **Gestione del contesto** — ogni risveglio parte da uno stato compatto e il diario più vecchio viene riassunto; un modello leggero gestisce la routine e può passare la mano a un modello più grande.
 7. **Canale asincrono** — messaggi nell'interfaccia e, se lo configuri, un bot Telegram per scrivergli dal telefono e ricevere notifiche e file.
 
+Con ogni dot parli in una chat: ricorda la conversazione, mostra in diretta cosa sta facendo (ragionamento, strumenti, testo che scrive), raccoglie in un'unica risposta i messaggi arrivati mentre lavorava e si può interrompere. Le richieste di approvazione compaiono nella chat con i pulsanti «Approva» e «Rifiuta»; anche il resoconto di «Sveglia ora» arriva lì. Se il server si ferma a metà risposta, il dot riprende i messaggi rimasti in sospeso al riavvio.
+
 Limiti da conoscere:
 
 - Il perimetro è fatto di restrizioni sulle cartelle e di approvazioni, non di un container: lo strumento «Esegui Python» non è isolato dal resto del PC. Lascialo disattivato o su «chiedi conferma».

@@ -182,15 +182,38 @@ details.think .body { color: var(--muted); white-space: pre-wrap; font-size: 13.
 .form label.switch { flex-direction: row; align-items: center; color: var(--text); }
 
 /* ---- dot ---- */
-.dot-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 @media (max-width: 1000px) { .dot-grid { grid-template-columns: 1fr; } }
 .dot-grid .card { min-width: 0; }
-.card h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-.dot-msgs { display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow-y: auto; margin-bottom: 8px; }
-.dot-msg { padding: 7px 11px; border-radius: 12px; font-size: 14px; max-width: 88%; overflow-wrap: anywhere; }
-.dot-msg.user { align-self: flex-end; background: var(--user); white-space: pre-wrap; }
-.dot-msg.dot { align-self: flex-start; background: var(--bg); border: 1px solid var(--line); }
-.dot-msg.approval { border-color: var(--warn-text); }
+.dot-msgs { display: flex; flex-direction: column; gap: 8px; height: min(58vh, 600px); min-height: 240px; overflow-y: auto; margin: 10px 0;
+  padding: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.dot-msg { padding: 8px 12px; border-radius: 14px; font-size: 14.5px; max-width: 82%; overflow-wrap: anywhere; }
+.dot-msg.user { align-self: flex-end; background: var(--user); white-space: pre-wrap; border-radius: 14px 14px 4px 14px; }
+.dot-msg.dot { align-self: flex-start; background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; }
+.dot-msg.notify, .dot-msg.file { border-left: 3px solid var(--accent); }
+.dot-msg.approval, .dot-msg.stopped { border-color: var(--warn-text); }
+.dot-msg.error { border-color: var(--danger); }
+.dot-msg.live { border-style: dashed; }
+.dot-msg small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+.dot-msg .md > :first-child { margin-top: 0; } .dot-msg .md > :last-child { margin-bottom: 0; }
+.dot-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.dot-tools .chip { font-size: 11.5px; }
+.dot-day { align-self: center; font-size: 12px; color: var(--muted); padding: 2px 10px; }
+.dot-empty { margin: auto; max-width: 460px; text-align: center; color: var(--muted); font-size: 14px; }
+.dot-step { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.dot-step span { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.dot-step em { margin-left: 6px; font-style: normal; }
+.dot-typing { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
+.dot-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: dot-blink 1.2s infinite; }
+.dot-typing i:nth-child(2) { animation-delay: .2s; } .dot-typing i:nth-child(3) { animation-delay: .4s; }
+.dot-typing span { margin-left: 6px; }
+@keyframes dot-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dot-typing i { animation: none; opacity: .6; } }
+.dot-send { display: flex; gap: 6px; align-items: flex-end; }
+.dot-send textarea { flex: 1; min-width: 0; resize: none; overflow-y: hidden; min-height: 40px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.dot-send textarea:focus { border-color: var(--accent); }
+.dot-msgs > .approval { align-self: stretch; margin-bottom: 0; }
+.approval { border-color: var(--warn-text); }
 .dot-msg small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
 .dot-send { display: flex; gap: 6px; }
 .dot-send input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }

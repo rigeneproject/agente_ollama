@@ -42,6 +42,13 @@ _lock = threading.RLock()
 _events = queue.Queue()
 _queued = set()                 # (dot_id, tipo) già in coda, per non accodare doppioni
 _running = {"id": None, "event": ""}
+_live = {}                      # avanzamento del risveglio in corso, mostrato nella chat
+_stop = set()                   # dot di cui l'utente ha chiesto di interrompere il risveglio
+CHAT_CONTEXT = 12               # messaggi recenti della conversazione mostrati al modello
+
+
+class Stopped(Exception):
+    """Risveglio interrotto dall'utente."""
 
 
 def _now():
@@ -103,7 +110,7 @@ def _all():
 def _state(dot_id):
     state = _read_json(_path(dot_id, "state.json"), {})
     for key, default in (("tasks", []), ("approvals", []), ("summary", ""), ("summarized", 0),
-                         ("next_run", None), ("tg_offset", 0), ("snapshot", None), ("seq", 0), ("tg_error", "")):
+                         ("next_run", None), ("tg_offset", 0), ("snapshot", None), ("seq", 0), ("tg_error", ""), ("chat_seen", 0)):
         state.setdefault(key, default)
     return state
 
@@ -163,11 +170,16 @@ def detail(dot_id):
     approvals = sorted(state["approvals"], key=lambda a: (a["status"] != "pending", a["created"]), reverse=False)
     pending = [a for a in approvals if a["status"] == "pending"]
     resolved = sorted((a for a in approvals if a["status"] != "pending"), key=lambda a: a.get("resolved", ""), reverse=True)[:8]
+    messages = _read_jsonl(_path(dot_id, "messages.jsonl"))
+    first = max(0, len(messages) - 200)
+    live = dict(_live, steps=list(_live.get("steps", []))) if _running["id"] == dot_id and _live else None
     return {
         "dot": _public(dot),
         "tasks": state["tasks"],
         "approvals": pending + resolved,
-        "messages": _read_jsonl(_path(dot_id, "messages.jsonl"))[-60:],
+        "messages": [dict(m, i=first + k) for k, m in enumerate(messages[first:])],
+        "chat_seen": state["chat_seen"],
+        "live": live,
         "log": _read_jsonl(_path(dot_id, "log.jsonl"))[-30:][::-1],
         "notes": _notes(dot_id),
         "summary": state["summary"],
@@ -280,7 +292,23 @@ def post_message(dot_id, text, via="web"):
         raise ValueError("Scrivi un messaggio.")
     _append_jsonl(_path(dot_id, "messages.jsonl"),
                   {"time": _now().isoformat(), "role": "user", "text": text[:8000], "via": via})
-    _enqueue(dot_id, {"kind": "message", "text": text[:8000], "via": via})
+    _enqueue(dot_id, {"kind": "message", "via": via}, dedupe=True)
+
+
+def stop(dot_id):
+    """Interrompe il risveglio in corso di questo dot (se ce n'è uno)."""
+    if _running["id"] != dot_id:
+        raise ValueError("Il dot non sta lavorando in questo momento.")
+    _stop.add(dot_id)
+
+
+def clear_chat(dot_id):
+    """Svuota la conversazione; memoria, compiti e diario restano."""
+    if not get(dot_id):
+        raise ValueError("Dot inesistente.")
+    with _lock:
+        _path(dot_id, "messages.jsonl").unlink(missing_ok=True)
+        _update_state(dot_id, lambda s: s.update(chat_seen=0))
 
 
 def webhook(data):
@@ -335,13 +363,13 @@ def _telegram(token, method, params=None, document=None, timeout=20):
         return None, f"Telegram non raggiungibile ({type(exc).__name__})"
 
 
-def _send_user(dot, text, kind="message"):
+def _send_user(dot, text, kind="message", **meta):
     """Canale verso l'utente: sempre nella casella dell'interfaccia, e su Telegram se configurato."""
     text = str(text).strip()
     if not text:
         return
     _append_jsonl(_path(dot["id"], "messages.jsonl"),
-                  {"time": _now().isoformat(), "role": "dot", "text": text[:8000], "kind": kind})
+                  dict({"time": _now().isoformat(), "role": "dot", "text": text[:8000], "kind": kind}, **meta))
     if dot.get("telegram_token") and dot.get("telegram_chat"):
         _, error = _telegram(dot["telegram_token"], "sendMessage",
                              {"chat_id": dot["telegram_chat"], "text": f"[{dot['name']}] {text}"[:4000]})
@@ -537,7 +565,7 @@ def _perimeter(dot):
     return rw, ro
 
 
-def _system(dot, rw, ro, allow_escalate):
+def _system(dot, rw, ro, allow_escalate, kind=""):
     confirm = [n for n, v in dot.get("tools", {}).items() if v == "confirm"]
     text = (
         f"Sei «{dot['name']}», un dot: un agente AI proattivo e sempre attivo che lavora in autonomia per l'utente "
@@ -560,15 +588,29 @@ def _system(dot, rw, ro, allow_escalate):
         text += ("- Questi strumenti richiedono l'approvazione dell'utente a ogni uso: " + ", ".join(confirm) + ". "
                  "Se uno strumento risponde che l'azione è sospesa, non riprovare: metti il compito in_attesa e concludi.\n")
     text += ("- notify manda un messaggio all'utente: usalo solo quando c'è una novità che deve conoscere o una decisione "
-             "che deve prendere. Nei risvegli di routine senza novità non disturbarlo.\n"
-             "- Se l'evento è un messaggio dell'utente, la tua risposta finale gli viene recapitata: rispondi a lui direttamente.\n")
+             "che deve prendere. Nei risvegli di routine senza novità non disturbarlo.\n")
     if allow_escalate:
         text += "- Sei il modello leggero usato per i controlli di routine: se trovi un problema reale o un lavoro complesso, chiama escalate.\n"
-    text += "- Concludi ogni risveglio con un resoconto breve (2-4 frasi) di ciò che hai fatto o trovato: finirà nel tuo diario."
+    if kind in ("message", "approval"):
+        text += ("- STAI CONVERSANDO CON L'UTENTE: il testo finale che scrivi gli viene recapitato così com'è nella chat. "
+                 "Rispondi a lui direttamente, in modo naturale e completo, nella sua lingua, tenendo conto della conversazione "
+                 "recente. Non scrivere un resoconto in terza persona e non usare notify per rispondere: basta il testo finale. "
+                 "Se hai usato strumenti, di' in breve cosa hai fatto e con quale esito; se qualcosa non è riuscito, dillo.")
+    else:
+        text += "- Concludi ogni risveglio con un resoconto breve (2-4 frasi) di ciò che hai fatto o trovato: finirà nel tuo diario."
     return text
 
 
-def _state_block(dot, event_text):
+def _chat_lines(messages, limit=700):
+    out = []
+    for m in messages:
+        who = "Utente" if m.get("role") == "user" else "Tu"
+        text = str(m.get("text", "")).strip()
+        out.append(f"[{m.get('time', '')[5:16].replace('T', ' ')}] {who}: {text[:limit]}{'…' if len(text) > limit else ''}")
+    return "\n".join(out)
+
+
+def _state_block(dot, event_text, chat_upto=None):
     dot_id = dot["id"]
     state = _state(dot_id)
     log = _read_jsonl(_path(dot_id, "log.jsonl"))
@@ -578,7 +620,9 @@ def _state_block(dot, event_text):
         parts.append("Riassunto della tua storia precedente:\n" + state["summary"])
     if recent:
         parts.append("Ultimi risvegli (dal più vecchio):\n" + "\n".join(
-            f"- [{e['time'][5:16].replace('T', ' ')}] {e['kind']}: {(e.get('output') or e.get('error') or '')[:400]}" for e in recent))
+            f"- [{e['time'][5:16].replace('T', ' ')}] {e['kind']}: "
+            # l'ultimo resoconto per intero o quasi: spesso il messaggio dell'utente risponde proprio a quello
+            f"{(e.get('output') or e.get('error') or '')[:2500 if e is recent[-1] else 400]}" for e in recent))
     tasks = [t for t in state["tasks"] if t["status"] != "completato"]
     done = [t for t in state["tasks"] if t["status"] == "completato"][-3:]
     parts.append("Compiti aperti:\n" + ("\n".join(
@@ -591,28 +635,45 @@ def _state_block(dot, event_text):
             f"- #{a['id']} {a['tool']} {json.dumps(a['args'], ensure_ascii=False)[:200]}" for a in pending))
     titles = [n["title"] for n in _notes(dot_id)]
     parts.append("Note in memoria (titoli): " + ("; ".join(titles[:60]) if titles else "(nessuna)"))
+    chat = _read_jsonl(_path(dot_id, "messages.jsonl"))[:chat_upto][-CHAT_CONTEXT:]
+    if chat:
+        parts.append("Conversazione recente con l'utente (dal più vecchio):\n" + _chat_lines(chat))
     parts.append("EVENTO CHE TI HA RISVEGLIATO:\n" + event_text)
     return "\n\n".join(parts)
 
 
-def _run(dot, model, event_text, allow_escalate):
+def _run(dot, model, event, event_text, allow_escalate):
     rw, ro = _perimeter(dot)
     flags = {"escalate": None}
     extra = _dot_tools(dot, flags, allow_escalate)
     policy = dot.get("tools", {})
     out = {"text": "", "all": "", "tools": [], "notes": []}
+    _live.update(model=model, text="", thinking=False)
 
-    def emit(event):
-        kind = event["type"]
+    def emit(ev):
+        if dot["id"] in _stop:
+            _live["partial"] = out["text"]
+            raise Stopped()
+        kind = ev["type"]
         if kind == "assistant_start":
             out["text"] = ""
+            _live.update(text="", thinking=False)
+        elif kind == "thinking":
+            _live["thinking"] = True
         elif kind == "token":
-            out["text"] += event["text"]
-            out["all"] += event["text"]
+            out["text"] += ev["text"]
+            out["all"] += ev["text"]
+            _live.update(text=out["text"], thinking=False)
         elif kind == "tool_call":
-            out["tools"].append(event["name"])
+            out["tools"].append(ev["name"])
+            shown = json.dumps(ev.get("args"), ensure_ascii=False) if ev.get("args") else ""
+            _live["steps"].append({"name": ev["name"], "args": shown[:160], "done": False})
+        elif kind == "tool_result":
+            if _live["steps"]:
+                _live["steps"][-1].update(done=True, error=str(ev.get("content", "")).startswith("Errore"),
+                                          waiting=str(ev.get("content", "")).startswith("AZIONE SOSPESA"))
         elif kind == "notice":
-            out["notes"].append(event["text"])
+            out["notes"].append(ev["text"])
 
     def gate(name, args):
         return _request_approval(dot, name, args) if policy.get(name) == "confirm" else None
@@ -620,8 +681,8 @@ def _run(dot, model, event_text, allow_escalate):
     tools.set_sandbox(rw, ro)
     try:
         agent.run_agent({
-            "model": model, "system": _system(dot, rw, ro, allow_escalate), "no_files_note": True,
-            "messages": [{"role": "user", "content": _state_block(dot, event_text)}],
+            "model": model, "system": _system(dot, rw, ro, allow_escalate, event["kind"]), "no_files_note": True,
+            "messages": [{"role": "user", "content": _state_block(dot, event_text, event.get("chat_upto"))}],
             "tools": list(policy) + list(extra), "num_ctx": dot.get("num_ctx", 8192),
         }, emit, extra_tools=extra, gate=gate)
     finally:
@@ -636,7 +697,8 @@ def _event_text(dot, event):
     if kind == "manual":
         return "Risveglio manuale richiesto dall'utente: controlla compiti e missione e fai ciò che serve."
     if kind == "message":
-        return f"Messaggio dell'utente (via {event.get('via', 'web')}):\n{event['text']}"
+        return ("Nuovi messaggi dell'utente a cui devi rispondere ora"
+                + (" (arrivati da Telegram)" if event.get("via") == "telegram" else "") + ":\n" + event["text"])
     if kind == "webhook":
         return f"Evento esterno ricevuto da un altro programma:\n{event['text']}"
     if kind == "file":
@@ -692,26 +754,49 @@ def _cycle(dot, event):
     heavy = dot.get("model_heavy") or ""
     # routing: modello leggero per la routine; modello grande per le richieste dirette dell'utente
     model = heavy if (kind == "message" and heavy) else dot["model_light"]
+    started = time.time()
+    _stop.discard(dot["id"])
+    _live.clear()
+    _live.update(kind=kind, started=_now().isoformat(), model=model, text="", thinking=False, steps=[])
+    if kind == "message":
+        # una sola risposta per tutti i messaggi arrivati dall'ultima volta, con la conversazione come contesto
+        messages = _read_jsonl(_path(dot["id"], "messages.jsonl"))
+        seen = min(_state(dot["id"])["chat_seen"], len(messages))
+        new = [k for k in range(seen, len(messages)) if messages[k].get("role") == "user"]
+        _update_state(dot["id"], lambda s: s.update(chat_seen=len(messages)))
+        if not new:
+            return
+        event = dict(event, chat_upto=new[0], text=_chat_lines(messages[new[0]:], limit=8000),
+                     via=messages[new[-1]].get("via", "web"))
     entry = {"time": _now().isoformat(), "kind": kind, "model": model, "ok": True, "error": None,
              "event": (event.get("text") or "")[:300], "output": "", "tools": []}
     try:
         event_text = _event_text(dot, event)
-        result = _run(dot, model, event_text, allow_escalate=bool(heavy) and model != heavy)
+        result = _run(dot, model, event, event_text, allow_escalate=bool(heavy) and model != heavy)
         entry["tools"], entry["output"] = result["tools"], result["output"]
         if result["escalate"]:
-            second = _run(dot, heavy, event_text + "\n\nIl modello leggero ha chiesto il tuo intervento per questo motivo: "
+            second = _run(dot, heavy, event, event_text + "\n\nIl modello leggero ha chiesto il tuo intervento per questo motivo: "
                           + result["escalate"], allow_escalate=False)
             entry.update(model=f"{model} → {heavy}", escalated=result["escalate"],
                          tools=result["tools"] + second["tools"], output=second["output"])
+    except Stopped:
+        entry.update(ok=False, error="Interrotto dall'utente.", stopped=True, output=_live.get("partial", ""))
     except Exception as exc:
         entry["ok"], entry["error"] = False, str(exc) or type(exc).__name__
+    _stop.discard(dot["id"])
     entry["finished"] = _now().isoformat()
     entry["output"] = entry["output"][:6000]
     if get(dot["id"]) is None:
         return  # eliminato durante il risveglio
     _append_jsonl(_path(dot["id"], "log.jsonl"), entry)
-    if kind in ("message", "approval"):
-        _send_user(dot, entry["output"] or (f"Non sono riuscito a completare il risveglio: {entry['error']}" if entry["error"] else "(nessuna risposta)"))
+    if kind in ("message", "approval", "manual") or entry.get("stopped"):
+        meta = {"model": entry["model"], "tools": entry["tools"], "secs": round(time.time() - started)}
+        if entry.get("stopped"):
+            _send_user(dot, (entry["output"] if kind == "message" else "") or "Lavoro interrotto su tua richiesta.", kind="stopped", **meta)
+        elif entry["error"]:
+            _send_user(dot, f"Non sono riuscito a {'rispondere' if kind == 'message' else 'completare il lavoro'}: {entry['error']}", kind="error", **meta)
+        elif kind != "manual" or entry["output"]:
+            _send_user(dot, entry["output"] or "Ho finito, ma il modello non ha scritto una risposta. Riprova o riformula la richiesta.", **meta)
     if kind == "heartbeat":
         _schedule(dot)
     if dot.get("watch_dir"):
@@ -793,8 +878,17 @@ def _worker():
             pass
         finally:
             _running.update(id=None, event="")
+            _live.clear()
 
 
 def start():
+    # messaggi rimasti senza risposta (es. server spento a metà): il dot li riprende all'avvio
+    for dot in _all():
+        try:
+            messages = _read_jsonl(_path(dot["id"], "messages.jsonl"))
+            if any(m.get("role") == "user" for m in messages[_state(dot["id"])["chat_seen"]:]):
+                _enqueue(dot["id"], {"kind": "message"}, dedupe=True)
+        except Exception:
+            pass
     threading.Thread(target=_sensors, daemon=True, name="dot-sensori").start()
     threading.Thread(target=_worker, daemon=True, name="dot-motore").start()

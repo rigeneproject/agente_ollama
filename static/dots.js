@@ -34,15 +34,17 @@ async function loadDots() {
 
 /* ------------------------------------------------------------ pannello */
 function openDot(id) {
-  DOT.openId = id; DOT.msgCount = -1;
+  DOT.openId = id; DOT.msgCount = -1; DOT.chatHtml = '';
   const d = DOT.list.find(x => x.id === id);
   $('pageForm').innerHTML = `<div id="dotPanel" class="turns" style="margin-top:0">
-    <div class="card"><div class="card-head"><div class="grow"><h3>🟢 ${esc(d.name)}</h3><p id="dotStatus"></p></div>
-      <div class="actions"><button type="button" class="btn" data-act="wake-open">⚡ Sveglia ora</button><button type="button" class="btn" data-act="close-dot">Chiudi</button></div></div>
-      <div id="dotApprovals" style="margin-top:10px"></div></div>
+    <div class="card dot-chat">
+      <div class="card-head"><div class="grow"><h3>🟢 ${esc(d.name)}</h3><p id="dotStatus"></p></div>
+        <div class="actions"><button type="button" class="btn" data-act="wake-open">⚡ Sveglia ora</button><button type="button" class="btn" data-act="clear-chat">Svuota chat</button><button type="button" class="btn" data-act="close-dot">Chiudi</button></div></div>
+      <div id="dotMsgs" class="dot-msgs" role="log" aria-label="Conversazione con il dot"></div>
+      <form id="dotSend" class="dot-send"><textarea name="text" rows="1" autocomplete="off" placeholder="Scrivi al dot…" aria-label="Messaggio per il dot"></textarea><button class="btn danger" type="button" data-act="stop-dot" id="dotStop" hidden>⏹ Interrompi</button><button class="btn primary" type="submit">Invia</button></form>
+      <p class="note" style="margin:6px 0 0">Invio per inviare, Maiusc+Invio per andare a capo. Il dot ricorda la conversazione; puoi scrivere anche mentre lavora: risponderà a tutto insieme.</p>
+    </div>
     <div class="dot-grid">
-      <div class="card"><h4>Messaggi</h4><div id="dotMsgs" class="dot-msgs"></div>
-        <form id="dotSend" class="dot-send"><input name="text" autocomplete="off" placeholder="Scrivi al dot: risponde quando ha finito" aria-label="Messaggio per il dot"><button class="btn primary" type="submit">Invia</button></form></div>
       <div class="card"><h4>Compiti</h4><div id="dotTasks" class="scroll-box"></div></div>
       <div class="card"><h4>Diario dei risvegli</h4><div id="dotLog" class="scroll-box"></div></div>
       <div class="card"><h4>Memoria</h4><div id="dotMem" class="scroll-box"></div></div>
@@ -51,6 +53,48 @@ function openDot(id) {
   </div>`;
   $('page').scrollTop = 0;
   loadDotDetail().catch(pageError);
+  $('dotSend').elements.text.focus();
+}
+
+function dayLabel(iso) {
+  const d = new Date(iso), today = new Date(), y = new Date(Date.now() - 864e5);
+  if (d.toDateString() === today.toDateString()) return 'Oggi';
+  if (d.toDateString() === y.toDateString()) return 'Ieri';
+  return d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+const hhmm = iso => new Date(iso).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+const duration = s => s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
+const toolChips = names => [...new Set(names || [])].map(n => `<span class="chip">🔧 ${esc(toolLabel(n))}</span>`).join('');
+
+function chatHtml(data) {
+  const d = data.dot, live = data.live;
+  const pendingIds = new Set(data.approvals.filter(a => a.status === 'pending').map(a => a.id));
+  let html = '', day = '';
+  for (const m of data.messages) {
+    // la richiesta ancora da decidere compare più sotto come scheda con i pulsanti
+    if (m.kind === 'approval' && [...pendingIds].some(id => m.text.includes('#' + id + ':'))) continue;
+    if (m.time.slice(0, 10) !== day) { day = m.time.slice(0, 10); html += `<div class="dot-day">${esc(dayLabel(m.time))}</div>`; }
+    if (m.role === 'user') {
+      const waiting = m.i >= data.chat_seen;
+      html += `<div class="dot-msg user">${esc(m.text)}<small>${hhmm(m.time)}${m.via === 'telegram' ? ' · da Telegram' : ''}${waiting ? ' · in attesa di risposta' : ''}</small></div>`;
+    } else {
+      const tag = { notify: '🔔 Notifica', approval: 'Richiesta di approvazione', file: 'File', stopped: '⏹ Interrotto', error: 'Errore' }[m.kind];
+      const meta = [hhmm(m.time), tag, m.model, m.secs ? duration(m.secs) : ''].filter(Boolean).map(esc).join(' · ');
+      html += `<div class="dot-msg dot ${esc(m.kind || '')}"><div class="md">${md(m.text)}</div><small>${meta}</small>${m.tools && m.tools.length ? `<div class="dot-tools">${toolChips(m.tools)}</div>` : ''}</div>`;
+    }
+  }
+  for (const a of data.approvals.filter(a => a.status === 'pending')) {
+    html += `<div class="approval" data-approval="${esc(a.id)}"><strong>Serve la tua approvazione · #${esc(a.id)}</strong><br>Il dot vuole usare «${esc(toolLabel(a.tool))}» con questi argomenti:<pre>${esc(JSON.stringify(a.args, null, 2))}</pre><div class="actions"><button type="button" class="btn primary" data-act="approve">Approva</button><button type="button" class="btn" data-act="deny">Rifiuta</button></div></div>`;
+  }
+  if (live) {
+    const talking = live.kind === 'message' || live.kind === 'approval';
+    const steps = live.steps.map(st => `<div class="dot-step">🔧 <strong>${esc(toolLabel(st.name))}</strong> <span>${esc(st.args)}</span><em>${!st.done ? 'in corso…' : st.waiting ? 'in attesa di approvazione' : st.error ? 'errore' : 'fatto'}</em></div>`).join('');
+    const state = live.text && talking ? '' : `<div class="dot-typing"><i></i><i></i><i></i><span>${live.thinking ? 'Sta ragionando…' : live.steps.some(st => !st.done) ? 'Sta usando uno strumento…' : talking ? 'Sta scrivendo…' : `Al lavoro: ${esc(KIND_LABEL[live.kind] || '')}…`}</span></div>`;
+    html += `<div class="dot-msg dot live">${steps}${live.text && talking ? `<div class="md">${md(live.text)}</div>` : ''}${state}<small>${esc(live.model || '')} · iniziato alle ${hhmm(live.started)}</small></div>`;
+  } else if (d.queued || data.messages.some(m => m.role === 'user' && m.i >= data.chat_seen)) {
+    html += `<div class="dot-msg dot live"><div class="dot-typing"><i></i><i></i><i></i><span>In coda: risponde appena il motore è libero (lavora un dot alla volta).</span></div></div>`;
+  }
+  return html || `<div class="dot-empty"><p><strong>Scrivi al dot come in una chat.</strong></p><p>Puoi dargli un incarico («ogni mattina riassumimi le notizie su…»), chiedergli a che punto è, correggerlo o fargli ricordare una preferenza. Le sue notifiche e le richieste di approvazione compaiono qui.</p></div>`;
 }
 
 async function loadDotDetail() {
@@ -61,15 +105,19 @@ async function loadDotDetail() {
   DOT.detail = data;
   const d = data.dot;
   $('dotStatus').textContent = (d.running ? `Al lavoro (${KIND_LABEL[d.running_event] || ''})…` : d.enabled ? 'Attivo' : 'In pausa: risponde solo a messaggi, approvazioni e risvegli manuali')
-    + (d.queued ? ` · ${d.queued} eventi in coda` : '') + (d.enabled && d.next_run ? ` · prossimo heartbeat: ${when(d.next_run)}` : '');
+    + (d.queued ? ` · ${d.queued} eventi in coda` : '') + (d.enabled && d.next_run ? ` · prossimo heartbeat: ${when(d.next_run)}` : '')
+    + ` · ${d.model_heavy ? `risponde con ${d.model_heavy}` : d.model_light}`;
+  $('dotStop').hidden = !d.running;
 
-  const pending = data.approvals.filter(a => a.status === 'pending');
-  $('dotApprovals').innerHTML = pending.map(a => `<div class="approval" data-approval="${esc(a.id)}"><strong>Richiesta di approvazione #${esc(a.id)}</strong> · ${when(a.created)}<br>Il dot vuole usare «${esc(toolLabel(a.tool))}» con questi argomenti:<pre>${esc(JSON.stringify(a.args, null, 2))}</pre><div class="actions"><button type="button" class="btn primary" data-act="approve">Approva</button><button type="button" class="btn" data-act="deny">Rifiuta</button></div></div>`).join('');
-
-  const box = $('dotMsgs'), stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.innerHTML = data.messages.length ? data.messages.map(m => `<div class="dot-msg ${m.role === 'user' ? 'user' : 'dot'}${m.kind === 'approval' ? ' approval' : ''}">${m.role === 'user' ? esc(m.text) : `<div class="md">${md(m.text)}</div>`}<small>${when(m.time)}${m.via === 'telegram' ? ' · Telegram' : ''}${m.kind === 'notify' ? ' · notifica' : ''}</small></div>`).join('') : '<p class="note">Nessun messaggio. Scrivi qui sotto per dare istruzioni al dot.</p>';
-  if (stick || data.messages.length !== DOT.msgCount) box.scrollTop = box.scrollHeight;
-  DOT.msgCount = data.messages.length;
+  const html = chatHtml(data);
+  if (html !== DOT.chatHtml) {   // ridisegna solo se è cambiato qualcosa: non si perde la selezione del testo
+    const box = $('dotMsgs'), stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.innerHTML = DOT.chatHtml = html;
+    if (stick || data.messages.length !== DOT.msgCount) box.scrollTop = box.scrollHeight;
+    DOT.msgCount = data.messages.length;
+  }
+  clearTimeout(DOT.fast);   // mentre lavora, aggiorna la chat ogni secondo
+  if (d.running || d.queued) DOT.fast = setTimeout(() => loadDotDetail().catch(() => {}), 1000);
 
   const open = data.tasks.filter(t => t.status !== 'completato'), done = data.tasks.filter(t => t.status === 'completato').slice(-8).reverse();
   $('dotTasks').innerHTML = (open.concat(done)).map(t => `<div class="task-row">${STATUS_CHIP[t.status] || ''}<span>#${t.id} ${esc(t.title)}${t.note ? `<br><small>${esc(t.note)}</small>` : ''}</span></div>`).join('') || '<p class="note">Nessun compito registrato.</p>';
@@ -132,6 +180,16 @@ function dotForm(d = {}) {
 }
 
 /* ------------------------------------------------------------ eventi */
+$('pageBody').addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('#dotSend') && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('dotSend').requestSubmit(); }
+});
+$('pageBody').addEventListener('input', e => {
+  if (!e.target.closest || !e.target.closest('#dotSend')) return;
+  e.target.style.height = 'auto';
+  e.target.style.height = Math.min(e.target.scrollHeight + 2, 180) + 'px';
+  e.target.style.overflowY = e.target.scrollHeight > 180 ? 'auto' : 'hidden';
+});
+
 $('pageBody').addEventListener('change', e => { if (P.view === 'dots' && e.target.name === 'kind') syncKind(); });
 
 $('pageBody').addEventListener('click', async e => {
@@ -144,6 +202,12 @@ $('pageBody').addEventListener('click', async e => {
     if (act === 'cancel') return;
     if (act === 'close-dot') { DOT.openId = null; $('pageForm').innerHTML = ''; return; }
     if (act === 'wake-open') { await api('/api/dots/wake', { id: DOT.openId }); return loadDots(); }
+    if (act === 'stop-dot') { await api('/api/dots/stop', { id: DOT.openId }); return loadDotDetail(); }
+    if (act === 'clear-chat') {
+      if (!confirm('Svuotare la conversazione con questo dot? Memoria, compiti e diario restano.')) return;
+      await api('/api/dots/clear', { id: DOT.openId });
+      return loadDotDetail();
+    }
     if (act === 'approve' || act === 'deny') {
       await api('/api/dots/approve', { id: DOT.openId, approval: btn.closest('.approval').dataset.approval, ok: act === 'approve' });
       return loadDots();
@@ -172,7 +236,7 @@ $('pageBody').addEventListener('submit', async e => {
     if (form.id === 'dotSend') {
       const text = el.text.value.trim();
       if (!text) return;
-      el.text.value = '';
+      el.text.value = ''; el.text.style.height = ''; el.text.focus();
       await api('/api/dots/message', { id: DOT.openId, text });
       return loadDots();
     }

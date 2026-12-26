@@ -7,3 +7,4 @@ uevr57/
 __pycache__/
 *.pyc
 *.log
+skills/*/

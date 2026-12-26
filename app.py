@@ -112,6 +112,7 @@ class Handler(BaseHTTPRequestHandler):
 
         actions = {
             "/api/skills": lambda p: {"skill": skills.save(p)},
+            "/api/skills/install": lambda p: skills.install_from_github(p.get("url")),
             "/api/skills/delete": lambda p: skills.delete(p.get("slug", "")),
             "/api/plugins/toggle": lambda p: plugins.set_enabled(str(p.get("id", "")), bool(p.get("enabled"))),
             "/api/plugins/reload": lambda p: plugins.reload(),

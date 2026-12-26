@@ -227,3 +227,5 @@ details.think .body { color: var(--muted); white-space: pre-wrap; font-size: 13.
 .tool-policy small { color: var(--muted); display: block; }
 .tool-policy select { width: auto; }
 .scroll-box { max-height: 340px; overflow-y: auto; }
+.mem-cat { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.note a { color: var(--accent); }

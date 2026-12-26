@@ -106,11 +106,16 @@ async function loadSkills() {
   const data = await api('/api/skills');
   P.skills = data.skills; P.dirs.skills = data.dir;
   if (P.view !== 'skills') return;
-  $('pageList').innerHTML = P.skills.length ? P.skills.map(s => `<div class="card" data-id="${esc(s.slug)}">
+  const install = `<form class="card form" id="skillInstall"><h3>Installa skill da GitHub</h3>
+      <p class="note">Formato <a href="https://agentskills.io" target="_blank" rel="noopener">Agent Skills</a> (cartelle con un file <code>SKILL.md</code>). Una skill sono istruzioni che l'agente segue: installa solo da repository di cui ti fidi. Si scaricano solo i file di testo; gli script non vengono scaricati né eseguiti. Le skill nuove arrivano disattivate: attiva quelle che ti servono.</p>
+      <div class="row"><label style="flex:1">Repository<input type="text" name="url" required placeholder="obsidianmd/obsidian-skills" value="${esc(P.installUrl || '')}"></label></div>
+      <div class="buttons"><button class="btn primary" type="submit">Installa</button></div>${P.installMsg ? `<p class="note" role="status">${esc(P.installMsg)}</p>` : ''}</form>`;
+  $('pageList').innerHTML = install + (P.skills.length ? P.skills.map(s => `<div class="card" data-id="${esc(s.slug)}">
       <div class="card-head"><div class="grow"><h3>${esc(s.name)}</h3><p>${esc(s.description || 'Nessuna descrizione')} · richiamo: <code>/${esc(s.slug)}</code></p></div>
-      <div class="actions"><label class="switch"><input type="checkbox" data-act="toggle"${s.enabled ? ' checked' : ''}> Attiva</label><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
-      <div class="prompt">${esc(s.body)}</div></div>`).join('')
-    : '<div class="card"><p>Nessuna skill. Creane una con «Nuova skill».</p></div>';
+      <div class="actions">${s.format === 'agent' ? '<span class="chip">Agent Skills</span>' : ''}<label class="switch"><input type="checkbox" data-act="toggle"${s.enabled ? ' checked' : ''}> Attiva</label>${s.format === 'agent' ? '' : '<button type="button" class="btn" data-act="edit">Modifica</button>'}<button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
+      ${s.format === 'agent' ? `<p class="note">${s.source ? `Origine: ${esc(s.source)} · ` : ''}${s.files.length ? `file di riferimento: ${esc(s.files.join(', '))}` : 'nessun file di riferimento'} · ${Math.round(s.body.length / 1000)} mila caratteri di istruzioni</p><details class="step"><summary><span class="name">Mostra le istruzioni</span></summary><div class="body"><div class="prompt">${esc(s.body)}</div></div></details>`
+        : `<div class="prompt">${esc(s.body)}</div>`}</div>`).join('')
+    : '<div class="card"><p>Nessuna skill. Creane una con «Nuova skill».</p></div>');
 }
 
 function skillForm(s = {}) {
@@ -185,6 +190,17 @@ $('pageBody').addEventListener('submit', async e => {
   e.preventDefault();
   const form = e.target, data = Object.fromEntries(new FormData(form));
   $('pageError').hidden = true;
+  if (form.id === 'skillInstall') {
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true; button.textContent = 'Installo…';
+    P.installUrl = data.url; P.installMsg = '';
+    try {
+      const r = await api('/api/skills/install', { url: data.url });
+      P.installMsg = `Installate ${r.installed.length} skill${r.installed.length ? ': ' + r.installed.join(', ') : ''}.` + (r.skipped.length ? ` Saltate: ${r.skipped.join('; ')}.` : '');
+      P.installUrl = '';
+    } catch (err) { pageError(err); }
+    return loadSkills().catch(pageError);
+  }
   try {
     if (P.view === 'tasks') {
       const old = P.tasks.find(t => t.id === form.dataset.id);

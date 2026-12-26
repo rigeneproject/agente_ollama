@@ -139,9 +139,9 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
         forced = skills.get(first_word[1:]) if first_word.startswith("/") and len(first_word) > 1 else None
         if forced and forced["enabled"]:
             messages[0]["content"] += (f"\n\nL'utente ha richiamato la skill «{forced['name']}». "
-                                       f"Segui queste istruzioni:\n{forced['body']}")
+                                       f"Segui queste istruzioni:\n{forced['body'][:skills.MAX_BODY]}")
         elif payload.get("tools_ok", True):
-            listing = "\n".join(f"- {s['slug']}: {s['description'] or s['name']}" for s in active_skills)
+            listing = "\n".join(f"- {s['slug']}: {(s['description'] or s['name'])[:300]}" for s in active_skills)
             messages[0]["content"] += ("\n\nSkill disponibili (istruzioni specializzate). Quando un compito "
                                        "rientra in una di queste, chiama prima use_skill con il suo identificativo "
                                        "e poi segui le istruzioni ricevute:\n" + listing)
@@ -216,7 +216,8 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
             name, args = fn.get("name", ""), fn.get("arguments") or {}
             emit({"type": "tool_call", "name": name, "args": args})
             if name == "use_skill" and name in enabled:
-                result = skills.load_for_agent((args or {}).get("name", "") if isinstance(args, dict) else "")
+                result = (skills.load_for_agent(args.get("name", ""), args.get("file", "")) if isinstance(args, dict)
+                          else skills.load_for_agent(""))
             elif name in enabled:
                 # gate: può sospendere l'azione (es. in attesa di approvazione) restituendo un testo
                 blocked = gate(name, args) if gate else None

@@ -11,7 +11,7 @@ Un dot unisce un modello Ollama a un'architettura persistente e guidata dagli ev
   7. canale asincrono: messaggi nell'interfaccia e, se configurato, bot Telegram.
 
 Dati di ogni dot in data/dots/<id>/: dot.json, state.json, log.jsonl, messages.jsonl,
-memory/*.md, workspace/."""
+memory/ (vault di note: Notes/, Categories/, Daily/), workspace/."""
 
 import datetime
 import json
@@ -182,6 +182,7 @@ def detail(dot_id):
         "live": live,
         "log": _read_jsonl(_path(dot_id, "log.jsonl"))[-30:][::-1],
         "notes": _notes(dot_id),
+        "vault": str(_path(dot_id, "memory")),
         "summary": state["summary"],
         "tg_error": state["tg_error"],
     }
@@ -410,38 +411,134 @@ def _poll_telegram(dot):
 
 # --------------------------------------------------------------------- memoria
 
+# La memoria di ogni dot è un vault di note Markdown collegate, apribile anche con Obsidian
+# (schema ispirato al vault di kepano): Notes/ una nota per fatto, Categories/ una pagina per
+# categoria, Daily/ il diario giorno per giorno. Le note si collegano con [[Titolo]].
+
+def _vault(dot_id):
+    root = _path(dot_id, "memory")
+    for sub in ("Notes", "Categories", "Daily"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    for old in root.glob("*.md"):          # note nel vecchio formato: "# Titolo" sulla prima riga
+        try:
+            first, _, body = old.read_text(encoding="utf-8", errors="replace").partition("\n")
+            target = root / "Notes" / f"{_note_name(first.lstrip('# ').strip() or old.stem)}.md"
+            if not target.exists():
+                day = datetime.date.fromtimestamp(old.stat().st_mtime).isoformat()
+                target.write_text(f"---\ncreated: {day}\nupdated: {day}\n---\n\n{body.strip()}\n", encoding="utf-8")
+            old.unlink()
+        except OSError:
+            pass
+    return root
+
+
+def _note_name(title):
+    """Titolo → nome di file valido su ogni sistema e nei [[collegamenti]]."""
+    name = re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]+', " ", str(title or ""))
+    return " ".join(name.split()).strip(". ")[:80]
+
+
+def _split_note(text):
+    match = re.match(r"^\ufeff?---\s*\r?\n(.*?)\r?\n---\s*\r?\n?(.*)$", text, re.S)
+    return (match.group(1), match.group(2)) if match else ("", text)
+
+
 def _notes(dot_id):
     notes = []
-    for path in sorted(_path(dot_id, "memory").glob("*.md")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        title, _, body = text.partition("\n")
-        notes.append({"title": title.lstrip("# ").strip() or path.stem, "content": body.strip()})
+    for path in sorted((_vault(dot_id) / "Notes").glob("*.md"), key=lambda p: p.stem.lower()):
+        try:
+            front, body = _split_note(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        block = re.search(r"^categories:(.*?)(?=^\S|\Z)", front, re.S | re.M)
+        cats = re.findall(r"\[\[(.+?)\]\]", block.group(1)) if block else []
+        updated = re.search(r"^updated:\s*(\S+)", front, re.M)
+        notes.append({"title": path.stem, "content": body.strip(), "category": cats[0] if cats else "",
+                      "updated": updated.group(1) if updated else "",
+                      "links": sorted({_note_name(l.split("|")[0].split("#")[0]) for l in re.findall(r"\[\[(.+?)\]\]", body)} - {""})})
     return notes
 
 
-def _memory_save(dot_id, title, content):
-    title = " ".join(str(title or "").split())[:80]
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50]
-    if not slug or not str(content or "").strip():
+def _find_note(dot_id, title):
+    wanted = _note_name(title).lower()
+    return next((n for n in _notes(dot_id) if n["title"].lower() == wanted), None)
+
+
+def _memory_save(dot_id, title, content, category=""):
+    name, content = _note_name(title), str(content or "").strip()[:6000]
+    if not name or not content:
         return "Errore: servono un titolo e un contenuto."
-    path = _path(dot_id, "memory") / f"{slug}.md"
-    existed = path.exists()
-    path.write_text(f"# {title}\n{str(content).strip()[:6000]}\n", encoding="utf-8")
-    return f"Nota «{title}» {'aggiornata' if existed else 'salvata'} in memoria."
+    root, today = _vault(dot_id), datetime.date.today().isoformat()
+    category = _note_name(category)[:40]
+    existing = _find_note(dot_id, name)
+    path = root / "Notes" / f"{existing['title'] if existing else name}.md"
+    front = ""
+    if existing:
+        front, _ = _split_note(path.read_text(encoding="utf-8", errors="replace"))
+        category = category or existing["category"]
+    # si conservano le altre proprietà che l'utente può aver aggiunto da Obsidian
+    front = re.sub(r"^(categories:.*?(?=^\S|\Z)|updated:.*?$\n?)", "", front, flags=re.S | re.M).strip()
+    if not re.search(r"^created:", front, re.M):
+        front = (front + f"\ncreated: {today}").strip()
+    if category:
+        front = f'categories:\n  - "[[{category}]]"\n' + front
+        page = root / "Categories" / f"{category}.md"
+        if not page.exists():
+            page.write_text(f"Categoria della memoria del dot. Le note di questa categoria la citano nella proprietà `categories`: "
+                            f"in Obsidian le trovi nei collegamenti in entrata di questa pagina.\n", encoding="utf-8")
+    path.write_text(f"---\n{front}\nupdated: {today}\n---\n\n{content}\n", encoding="utf-8")
+    missing = [l for l in (_find_note(dot_id, name) or {}).get("links", []) if not _find_note(dot_id, l)]
+    return (f"Nota «{path.stem}» {'aggiornata' if existing else 'salvata'} in memoria"
+            + (f" (categoria: {category})" if category else "") + "."
+            + (f" Collegamenti a note che non esistono ancora: {', '.join(missing)}." if missing else ""))
+
+
+def _backlinks(notes, title):
+    return [n["title"] for n in notes if title.lower() in (l.lower() for l in n["links"])]
 
 
 def _memory_search(dot_id, query):
     words = [w for w in re.findall(r"\w{3,}", str(query or "").lower())]
-    scored = []
-    for note in _notes(dot_id):
-        hay = (note["title"] + " " + note["content"]).lower()
-        score = sum(hay.count(w) for w in words) + 3 * sum(w in note["title"].lower() for w in words)
+    notes, scored = _notes(dot_id), []
+    for note in notes:
+        head = (note["title"] + " " + note["category"]).lower()
+        hay = head + " " + note["content"].lower()
+        score = sum(hay.count(w) for w in words) + 3 * sum(w in head for w in words)
         if score:
             scored.append((score, note))
     if not scored:
         return "Nessuna nota trovata per questa ricerca."
     scored.sort(key=lambda x: -x[0])
-    return "\n\n".join(f"## {n['title']}\n{n['content'][:1500]}" for _, n in scored[:3])
+    out = []
+    for _, n in scored[:3]:
+        related = sorted(set(n["links"]) | set(_backlinks(notes, n["title"])))
+        out.append(f"## {n['title']}" + (f" (categoria: {n['category']})" if n["category"] else "") + f"\n{n['content'][:1500]}"
+                   + (f"\nNote collegate: {', '.join(related)}" if related else ""))
+    if len(scored) > 3:
+        out.append("Altre note pertinenti (aprile con memory_read): " + ", ".join(n["title"] for _, n in scored[3:10]))
+    return "\n\n".join(out)
+
+
+def _memory_read(dot_id, title):
+    note = _find_note(dot_id, title)
+    if not note:
+        titles = ", ".join(n["title"] for n in _notes(dot_id)[:60]) or "nessuna"
+        return f"Errore: nessuna nota intitolata «{title}». Note esistenti: {titles}."
+    back = _backlinks(_notes(dot_id), note["title"])
+    return (f"# {note['title']}" + (f"\nCategoria: {note['category']}" if note["category"] else "")
+            + (f"\nAggiornata: {note['updated']}" if note["updated"] else "") + f"\n\n{note['content']}"
+            + (f"\n\nNote che citano questa: {', '.join(back)}" if back else ""))
+
+
+def _daily(dot_id, entry):
+    """Diario leggibile: una pagina al giorno con il resoconto di ogni risveglio."""
+    try:
+        path = _vault(dot_id) / "Daily" / f"{entry['time'][:10]}.md"
+        text = (entry.get("output") or entry.get("error") or "(nessun resoconto)").strip()
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"## {entry['time'][11:16]} · {entry['kind']}\n\n{text[:3000]}\n\n")
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------ strumenti propri
@@ -512,9 +609,14 @@ def _dot_tools(dot, flags, allow_escalate):
             {"id": {"type": "integer", "description": "Numero del compito"},
              "status": {"type": "string", "enum": list(STATUSES), "description": "Nuovo stato"},
              "note": {"type": "string", "description": "Avanzamento o motivo dell'attesa"}}, ["id"])),
-        "memory_save": entry(lambda title, content: _memory_save(dot_id, title, content),
-            _schema("memory_save", "Salva o aggiorna una nota duratura in memoria (fatti sull'utente, preferenze, conoscenze di progetto).",
-            {"title": {"type": "string", "description": "Titolo breve; lo stesso titolo aggiorna la nota"}, "content": {"type": "string", "description": "Contenuto della nota"}}, ["title", "content"])),
+        "memory_save": entry(lambda title, content, category="": _memory_save(dot_id, title, content, category),
+            _schema("memory_save", "Salva o aggiorna una nota duratura in memoria (fatti sull'utente, preferenze, conoscenze di progetto). Una nota per argomento.",
+            {"title": {"type": "string", "description": "Titolo breve e specifico; lo stesso titolo aggiorna la nota"},
+             "content": {"type": "string", "description": "Contenuto della nota. Per collegarla a un'altra nota scrivi [[Titolo dell'altra nota]]"},
+             "category": {"type": "string", "description": "Categoria, es. Persone, Progetti, Preferenze, Riferimenti (facoltativa)"}}, ["title", "content"])),
+        "memory_read": entry(lambda title: _memory_read(dot_id, title),
+            _schema("memory_read", "Apre per intero una nota della memoria, con le note che la citano.",
+            {"title": {"type": "string", "description": "Titolo della nota"}}, ["title"])),
         "memory_search": entry(lambda query: _memory_search(dot_id, query),
             _schema("memory_search", "Cerca nelle note in memoria e restituisce le più pertinenti.",
             {"query": {"type": "string", "description": "Parole chiave"}}, ["query"])),
@@ -576,7 +678,9 @@ def _system(dot, rw, ro, allow_escalate, kind=""):
         "COME LAVORI:\n"
         "- Compiti: usa task_add e task_update per tenere traccia del lavoro tra un risveglio e l'altro "
         "(stati: aperto, in_attesa, completato). Chiudi i compiti finiti.\n"
-        "- Memoria: memory_save per fatti, preferenze e conoscenze durature; memory_search per recuperarle quando servono.\n"
+        "- Memoria: è un archivio di note collegate. memory_save per fatti, preferenze e conoscenze durature (una nota per "
+        "argomento, con una categoria; collega le note correlate scrivendo [[Titolo]] nel testo); memory_search per cercare, "
+        "memory_read per aprire una nota per intero.\n"
         f"- File: la tua cartella di lavoro è {rw[0]} (i percorsi relativi partono da lì)."
     )
     if len(rw) > 1:
@@ -633,8 +737,11 @@ def _state_block(dot, event_text, chat_upto=None):
     if pending:
         parts.append("Approvazioni in attesa dell'utente:\n" + "\n".join(
             f"- #{a['id']} {a['tool']} {json.dumps(a['args'], ensure_ascii=False)[:200]}" for a in pending))
-    titles = [n["title"] for n in _notes(dot_id)]
-    parts.append("Note in memoria (titoli): " + ("; ".join(titles[:60]) if titles else "(nessuna)"))
+    groups = {}
+    for n in _notes(dot_id)[:80]:
+        groups.setdefault(n["category"] or "Senza categoria", []).append(n["title"])
+    parts.append("Note in memoria (titoli per categoria):\n" + ("\n".join(
+        f"- {cat}: {'; '.join(titles)}" for cat, titles in sorted(groups.items())) or "(nessuna)"))
     chat = _read_jsonl(_path(dot_id, "messages.jsonl"))[:chat_upto][-CHAT_CONTEXT:]
     if chat:
         parts.append("Conversazione recente con l'utente (dal più vecchio):\n" + _chat_lines(chat))
@@ -789,6 +896,7 @@ def _cycle(dot, event):
     if get(dot["id"]) is None:
         return  # eliminato durante il risveglio
     _append_jsonl(_path(dot["id"], "log.jsonl"), entry)
+    _daily(dot["id"], entry)
     if kind in ("message", "approval", "manual") or entry.get("stopped"):
         meta = {"model": entry["model"], "tools": entry["tools"], "secs": round(time.time() - started)}
         if entry.get("stopped"):

@@ -64,7 +64,9 @@ function dayLabel(iso) {
 }
 const hhmm = iso => new Date(iso).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
 const duration = s => s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
-const toolChips = names => [...new Set(names || [])].map(n => `<span class="chip">🔧 ${esc(toolLabel(n))}</span>`).join('');
+const DOT_TOOLS = { task_add: 'Nuovo compito', task_update: 'Aggiorna compito', memory_save: 'Salva in memoria', memory_search: 'Cerca in memoria', memory_read: 'Leggi nota', notify: 'Notifica', send_file: 'Invia file', escalate: 'Passa al modello grande' };
+const dotToolLabel = n => DOT_TOOLS[n] || toolLabel(n);
+const toolChips = names => [...new Set(names || [])].map(n => `<span class="chip">🔧 ${esc(dotToolLabel(n))}</span>`).join('');
 
 function chatHtml(data) {
   const d = data.dot, live = data.live;
@@ -88,7 +90,7 @@ function chatHtml(data) {
   }
   if (live) {
     const talking = live.kind === 'message' || live.kind === 'approval';
-    const steps = live.steps.map(st => `<div class="dot-step">🔧 <strong>${esc(toolLabel(st.name))}</strong> <span>${esc(st.args)}</span><em>${!st.done ? 'in corso…' : st.waiting ? 'in attesa di approvazione' : st.error ? 'errore' : 'fatto'}</em></div>`).join('');
+    const steps = live.steps.map(st => `<div class="dot-step">🔧 <strong>${esc(dotToolLabel(st.name))}</strong> <span>${esc(st.args)}</span><em>${!st.done ? 'in corso…' : st.waiting ? 'in attesa di approvazione' : st.error ? 'errore' : 'fatto'}</em></div>`).join('');
     const state = live.text && talking ? '' : `<div class="dot-typing"><i></i><i></i><i></i><span>${live.thinking ? 'Sta ragionando…' : live.steps.some(st => !st.done) ? 'Sta usando uno strumento…' : talking ? 'Sta scrivendo…' : `Al lavoro: ${esc(KIND_LABEL[live.kind] || '')}…`}</span></div>`;
     html += `<div class="dot-msg dot live">${steps}${live.text && talking ? `<div class="md">${md(live.text)}</div>` : ''}${state}<small>${esc(live.model || '')} · iniziato alle ${hhmm(live.started)}</small></div>`;
   } else if (d.queued || data.messages.some(m => m.role === 'user' && m.i >= data.chat_seen)) {
@@ -124,12 +126,17 @@ async function loadDotDetail() {
 
   $('dotLog').innerHTML = data.log.map(e => {
     const key = `dot:${id}:${e.time}`;
-    return `<details class="step" data-key="${key}"${S.open.has(key) ? ' open' : ''}><summary><span class="name">${when(e.time)}</span><span class="preview">${esc(KIND_LABEL[e.kind] || e.kind)}${e.tools && e.tools.length ? ' · ' + esc([...new Set(e.tools)].map(toolLabel).join(', ')) : ''}</span><span class="state">${e.ok ? 'ok' : 'errore'}</span></summary><div class="body">${e.event ? `<h5>Evento</h5><pre>${esc(e.event)}</pre>` : ''}${e.escalated ? `<h5>Passato al modello più capace</h5><pre>${esc(e.escalated)}</pre>` : ''}${e.error ? `<div class="form-error">${esc(e.error)}</div>` : ''}<h5>Resoconto · ${esc(e.model)}</h5><div class="md">${md(e.output || '(nessun resoconto)')}</div></div></details>`;
+    return `<details class="step" data-key="${key}"${S.open.has(key) ? ' open' : ''}><summary><span class="name">${when(e.time)}</span><span class="preview">${esc(KIND_LABEL[e.kind] || e.kind)}${e.tools && e.tools.length ? ' · ' + esc([...new Set(e.tools)].map(dotToolLabel).join(', ')) : ''}</span><span class="state">${e.ok ? 'ok' : 'errore'}</span></summary><div class="body">${e.event ? `<h5>Evento</h5><pre>${esc(e.event)}</pre>` : ''}${e.escalated ? `<h5>Passato al modello più capace</h5><pre>${esc(e.escalated)}</pre>` : ''}${e.error ? `<div class="form-error">${esc(e.error)}</div>` : ''}<h5>Resoconto · ${esc(e.model)}</h5><div class="md">${md(e.output || '(nessun resoconto)')}</div></div></details>`;
   }).join('') || '<p class="note">Nessun risveglio finora.</p>';
 
   $('dotMem').innerHTML = (data.summary ? `<details class="step" data-key="dot:${id}:summary"${S.open.has(`dot:${id}:summary`) ? ' open' : ''}><summary><span class="name">Riassunto della storia</span></summary><div class="body md">${md(data.summary)}</div></details>` : '')
-    + data.notes.map(n => { const key = `dot:${id}:note:${n.title}`; return `<details class="step" data-key="${esc(key)}"${S.open.has(key) ? ' open' : ''}><summary><span class="name">${esc(n.title)}</span></summary><div class="body md">${md(n.content)}</div></details>`; }).join('')
+    + [...new Set(data.notes.map(n => n.category || ''))].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y)).map(cat =>
+      `<h5 class="mem-cat">${esc(cat || 'Senza categoria')}</h5>` + data.notes.filter(n => (n.category || '') === cat).map(n => {
+        const key = `dot:${id}:note:${n.title}`;
+        return `<details class="step" data-key="${esc(key)}"${S.open.has(key) ? ' open' : ''}><summary><span class="name">${esc(n.title)}</span><span class="preview">${esc(n.updated || '')}</span></summary><div class="body"><div class="md">${md(n.content)}</div>${n.links.length ? `<p class="note">Collegata a: ${esc(n.links.join(', '))}</p>` : ''}</div></details>`;
+      }).join('')).join('')
     || '<p class="note">La memoria è vuota: il dot salva qui fatti e preferenze da ricordare.</p>';
+  $('dotMem').insertAdjacentHTML('beforeend', `<p class="note">Le note sono file Markdown collegati tra loro: puoi aprire la cartella <code>${esc(data.vault)}</code> come vault in Obsidian per leggerle, correggerle o aggiungerne.</p>`);
 
   const confirm = Object.entries(d.tools).filter(([, v]) => v === 'confirm').map(([n]) => toolLabel(n));
   const auto = Object.entries(d.tools).filter(([, v]) => v === 'auto').map(([n]) => toolLabel(n));

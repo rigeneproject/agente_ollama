@@ -13,7 +13,7 @@ Non ha dipendenze da installare: usa solo la libreria standard di Python.
 | **Swarm** | Sciami di più modelli, ciascuno con un ruolo, che collaborano a turno sullo stesso compito. Per ogni membro si attiva o disattiva la modalità agentica. |
 | **Attività pianificate** | Richieste che l'agente esegue da solo a un orario, a intervalli o una volta sola. |
 | **Plugin** | File Python nella cartella `plugins/` che aggiungono strumenti all'agente. |
-| **Skills** | Istruzioni riutilizzabili (file Markdown in `skills/`) che l'agente carica quando servono o che richiami con `/nome`. |
+| **Skills** | Istruzioni riutilizzabili (file Markdown in `skills/`) che l'agente carica quando servono o che richiami con `/nome`. Legge anche il formato [Agent Skills](https://agentskills.io) e installa le skill da un repository GitHub, ad esempio `obsidianmd/obsidian-skills`. |
 
 ## Requisiti
 
@@ -61,7 +61,7 @@ Se Ollama non è sulla macchina locale o usa un'altra porta, imposta `OLLAMA_HOS
 Un dot unisce un modello a un'architettura persistente e guidata dagli eventi:
 
 1. **Ciclo asincrono** — heartbeat a intervalli o a un orario; eventi: un tuo messaggio, file cambiati in una cartella osservata, un evento inviato da un altro programma del PC (`POST /api/dots/event`).
-2. **Memoria su disco** — diario dei risvegli, note ricercabili per parole chiave, registro dei compiti (aperto, in attesa, completato).
+2. **Memoria persistente** — diario dei risvegli, registro dei compiti e un vault di note Markdown collegate tra loro con `[[Titolo]]` e divise per categoria (`Notes/`, `Categories/`, `Daily/`, sullo schema del vault di kepano). La cartella `data/dots/<id>/memory` si apre come vault in Obsidian.
 3. **Strumenti** — quelli dell'agente, i plugin e strumenti propri per compiti, memoria e notifiche.
 4. **Perimetro ristretto** — ogni dot lavora nella propria cartella; puoi aprirgli altre cartelle in sola lettura o in scrittura.
 5. **Approvazione umana** — per ogni strumento scegli: disattivato, automatico o «chiedi conferma». Nel terzo caso l'azione resta sospesa finché non approvi, dall'interfaccia o da Telegram.
@@ -74,6 +74,7 @@ Limiti da conoscere:
 
 - Il perimetro è fatto di restrizioni sulle cartelle e di approvazioni, non di un container: lo strumento «Esegui Python» non è isolato dal resto del PC. Lascialo disattivato o su «chiedi conferma».
 - La memoria semantica è una ricerca per parole chiave sulle note, non un database vettoriale.
+- Delle skill installate da GitHub si scaricano solo i file di testo: gli script non vengono scaricati né eseguiti, quindi le skill che si basano su programmi esterni (come `obsidian-cli`) servono solo se l'agente può usare quei programmi. Arrivano disattivate.
 - I connettori esterni si aggiungono come plugin; non è incluso un client MCP né l'accesso a email e calendari.
 - L'evento esterno è accettato solo da programmi sullo stesso computer.
 - I dot lavorano finché il server è acceso.

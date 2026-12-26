@@ -57,6 +57,12 @@
         <textarea id="input" rows="1" placeholder="Scrivi un messaggio… (Invio per inviare, Maiusc+Invio per andare a capo)"></textarea>
         <button id="send" class="btn primary" type="submit">Invia</button>
       </div>
+      <div class="modes">
+        <button type="button" id="contBtn" class="mode" aria-pressed="false" title="L'agente porta a termine il compito senza fermarsi a chiedere di continuare">∞ Lavoro continuo</button>
+        <button type="button" id="elevBtn" class="mode danger" aria-pressed="false" title="Consente all'agente di leggere e scrivere file in tutto il computer">🔒 Permessi elevati</button>
+        <span class="spacer"></span>
+        <span id="ctxInfo" title="Quanto della finestra di contesto è occupato. Oltre il 70% la conversazione viene riassunta in automatico."></span>
+      </div>
     </form>
    </div>
   </main>

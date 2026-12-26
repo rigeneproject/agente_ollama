@@ -4,6 +4,7 @@ risultati e ripete finché non ha una risposta finale."""
 import datetime
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -16,6 +17,36 @@ if not OLLAMA_HOST.startswith("http"):
 OLLAMA_HOST = OLLAMA_HOST.replace("//0.0.0.0", "//127.0.0.1")
 
 MAX_STEPS = 12
+MAX_STEPS_CONTINUOUS = 300   # modalità continua: il limite serve solo a fermare un ciclo impazzito
+MAX_NUDGES = 2               # solleciti consecutivi a proseguire rimasti senza azione
+COMPACT_AT = 0.7             # quota della finestra di contesto oltre cui si compatta
+KEEP_AFTER_COMPACT = 0.25    # quota della finestra lasciata ai messaggi recenti
+ORIGINAL_MARK = "\n\nUltima richiesta dell'utente, testo originale:\n"
+SUMMARY_PREFIX = "[Riassunto automatico della conversazione fino a questo punto]\n"
+
+CONTINUOUS_NOTE = (
+    "\n\nModalità di lavoro continuo: porta a termine l'intero compito in autonomia, un passaggio dopo "
+    "l'altro, senza fermarti a chiedere conferme o permesso di proseguire. Se un passaggio fallisce, "
+    "prova un'altra strada. Quando il compito è concluso, oppure quando ti manca un'informazione "
+    "indispensabile che solo l'utente può darti, scrivi la risposta finale e poi chiama lo strumento task_done."
+)
+NUDGE = ("Prosegui in autonomia con il prossimo passaggio, senza chiedere conferme: per agire chiama "
+         "davvero gli strumenti, non descrivere la chiamata nel testo. Se il compito è già "
+         "concluso, o se ti serve davvero una risposta dell'utente, chiama lo strumento task_done.")
+TASK_DONE_SCHEMA = {"type": "function", "function": {
+    "name": "task_done",
+    "description": "Segnala che il lavoro si ferma qui: il compito è concluso oppure serve una risposta dell'utente.",
+    "parameters": {"type": "object", "properties": {
+        "summary": {"type": "string", "description": "Breve riepilogo di ciò che è stato fatto o di ciò che serve"}},
+        "required": []}}}
+# frasi con cui un modello annuncia il passaggio successivo o chiede il permesso di farlo
+_WANTS_MORE = re.compile(
+    r"(vuoi che (continui|proceda|prosegua)|posso (continuare|procedere|proseguire)|devo (continuare|procedere)"
+    r'|"(name|action|tool)"\s*:\s*"\w+"'      # chiamata a uno strumento scritta come testo
+    r"|\bi('ll| will) (now |then |next )?(create|proceed|continue|write|read|start)"
+    r"|procedo\s*\?|continuo\s*\?|shall i (continue|proceed)|should i (continue|proceed)"
+    r"|\b(ora|adesso|quindi|poi) (procedo|proceder[òo]|creo|creer[òo]|scrivo|scriver[òo]|passo|passer[òo]|eseguo|eseguir[òo]))",
+    re.I)
 
 DEFAULT_SYSTEM = (
     "Sei un agente AI che gira in locale sul computer dell'utente tramite Ollama. "
@@ -102,7 +133,92 @@ def _clean_messages(messages):
     return result
 
 
-def _files_note():
+def _chars(messages, schemas=None):
+    total = len(json.dumps(schemas, ensure_ascii=False)) if schemas else 0
+    for m in messages:
+        total += len(m.get("content") or "") + 8
+        if m.get("tool_calls"):
+            total += len(json.dumps(m["tool_calls"], ensure_ascii=False))
+    return total
+
+
+def _transcript(old, limit):
+    labels = {"user": "UTENTE", "assistant": "AGENTE", "tool": "RISULTATO DELLO STRUMENTO"}
+    parts = []
+    for m in old:
+        text = (m.get("content") or "")[:1500]
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            text += f"\n[chiama {fn.get('name', '')} {json.dumps(fn.get('arguments') or {}, ensure_ascii=False)[:300]}]"
+        parts.append(f"{labels.get(m['role'], m['role'])}: {text}")
+    text = "\n\n".join(parts)
+    if len(text) > limit:
+        text = text[:limit // 3] + "\n\n[... parte centrale omessa ...]\n\n" + text[-(2 * limit // 3):]
+    return text
+
+
+def _summarize(model, old, num_ctx, think):
+    body = {"model": model, "stream": False, "options": {"num_ctx": num_ctx, "temperature": 0.2},
+            "messages": [
+                {"role": "system", "content": "Riassumi conversazioni di lavoro tra un utente e un agente AI. "
+                                              "Scrivi solo il riassunto, nella lingua della conversazione."},
+                {"role": "user", "content":
+                    "Riassumi la conversazione qui sotto in modo che l'agente possa proseguire il lavoro senza "
+                    "rileggerla. Riporta: l'obiettivo e le richieste dell'utente, le decisioni prese, i fatti e i "
+                    "risultati importanti, i file creati o modificati con il percorso completo, gli errori "
+                    "incontrati, e che cosa resta da fare. Sii preciso e sintetico.\n\n-----\n"
+                    + _transcript(old, int(num_ctx * 1.8))}]}
+    try:
+        with _request("/api/chat", body) as resp:
+            text = (json.load(resp).get("message") or {}).get("content") or ""
+    except (OllamaError, ValueError, OSError):
+        text = ""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).split(ORIGINAL_MARK.strip())[0].strip()[:6000]
+    if not text:
+        asks = [m["content"][:300] for m in old if m["role"] == "user" and not m["content"].startswith(SUMMARY_PREFIX)]
+        text = "Riassunto non disponibile. Richieste dell'utente finora:\n" + "\n".join("- " + a for a in asks[-12:])
+    return text
+
+
+def _compact(model, messages, num_ctx, per_token, think, emit):
+    """Sostituisce i messaggi più vecchi con un riassunto; restituisce la nuova lista o None."""
+    budget = num_ctx * KEEP_AFTER_COMPACT * per_token
+    start, tail = len(messages), 0
+    while start > 1:
+        size = _chars([messages[start - 1]])
+        if tail and tail + size > budget:
+            break
+        tail += size
+        start -= 1
+    while start > 1 and messages[start]["role"] == "tool":   # non separare una chiamata dai suoi risultati
+        start -= 1
+    if start <= 1 and len(messages) > 3:
+        # i messaggi recenti da soli riempiono il contesto: tieni solo l'ultimo blocco
+        start = len(messages) - 1
+        while start > 1 and messages[start]["role"] == "tool":
+            start -= 1
+    old = messages[1:start]
+    if not old or (len(old) == 1 and old[0]["content"].startswith(SUMMARY_PREFIX)):
+        return None
+    emit({"type": "compacting"})
+    summary = _summarize(model, old, num_ctx, think)
+    # la richiesta dell'utente resta parola per parola: un riassunto può perdere nomi e percorsi
+    asks = [m["content"] for m in old if m["role"] == "user" and m["content"] != NUDGE
+            and not m["content"].startswith(SUMMARY_PREFIX)]
+    if asks:
+        summary += ORIGINAL_MARK + asks[-1][:2000]
+    elif ORIGINAL_MARK in old[0]["content"]:
+        summary += old[0]["content"][old[0]["content"].index(ORIGINAL_MARK):]
+    emit({"type": "compact", "summary": summary, "keep": len(messages) - start})
+    return [messages[0], {"role": "user", "content": SUMMARY_PREFIX + summary}] + messages[start:]
+
+
+def _files_note(elevated=False):
+    if elevated:
+        return (f"\nGli strumenti per i file partono dalla cartella {tools.WORKSPACE} per i percorsi relativi. "
+                "L'utente ha concesso permessi elevati: con un percorso completo puoi leggere e scrivere in "
+                "qualunque cartella del computer, tranne le cartelle interne del programma dell'agente. "
+                "Riporta sempre il percorso reale restituito dallo strumento, mai quello richiesto.")
     note = (f"\nGli strumenti per i file lavorano dentro la cartella {tools.WORKSPACE}: i percorsi "
             "relativi partono da lì.")
     extra = tools.allowed_dirs()
@@ -122,9 +238,13 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
         raise OllamaError("Nessun modello selezionato.")
     system = (payload.get("system") or "").strip() or DEFAULT_SYSTEM
     system += f"\n\nData odierna: {datetime.date.today().isoformat()}."
+    elevated = bool(payload.get("elevated"))
     if payload.get("tools") and not payload.get("no_files_note"):
-        system += _files_note()
-    messages = [{"role": "system", "content": system}] + _clean_messages(payload.get("messages") or [])
+        system += _files_note(elevated)
+    messages = [{"role": "system", "content": system}]
+    if str(payload.get("summary") or "").strip():   # conversazione già compattata in un turno precedente
+        messages.append({"role": "user", "content": SUMMARY_PREFIX + str(payload["summary"]).strip()[:8000]})
+    messages += _clean_messages(payload.get("messages") or [])
 
     registry = tools.all_tools()
     registry.update(extra_tools or {})   # strumenti aggiunti dal chiamante (es. memoria dei dot)
@@ -159,7 +279,32 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
     # senza un valore esplicito Ollama può allocare l'intero contesto del modello (decine di GB)
     options.setdefault("num_ctx", 8192)
 
-    for step in range(MAX_STEPS):
+    continuous = bool(payload.get("continuous")) and payload.get("tools_ok", True)
+    if continuous:
+        messages[0]["content"] += CONTINUOUS_NOTE
+        schemas.append(TASK_DONE_SCHEMA)
+        enabled.append("task_done")
+    max_steps = MAX_STEPS_CONTINUOUS if continuous else MAX_STEPS
+    per_token = 3.0          # caratteri per token: stima iniziale, poi misurata sulle risposte di Ollama
+
+    tools.set_elevated(elevated)
+    try:
+        _loop(payload, emit, gate, model, messages, registry, enabled, schemas, options,
+              continuous, max_steps, per_token)
+    finally:
+        tools.set_elevated(False)
+    emit({"type": "done"})
+
+
+def _loop(payload, emit, gate, model, messages, registry, enabled, schemas, options,
+          continuous, max_steps, per_token):
+    nudges, used_tools, finished = 0, False, False
+    for step in range(max_steps):
+        if _chars(messages, schemas) / per_token > options["num_ctx"] * COMPACT_AT:
+            compacted = _compact(model, messages, options["num_ctx"], per_token, payload.get("think"), emit)
+            if compacted:
+                messages[:] = compacted
+        sent_chars = _chars(messages, schemas)
         body = {"model": model, "messages": messages, "stream": True, "options": options}
         if schemas:
             body["tools"] = schemas
@@ -172,7 +317,7 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
             text = str(exc).lower()
             if schemas and "does not support tools" in text:
                 emit({"type": "notice", "text": f"{model} non supporta gli strumenti: risponde come semplice chat."})
-                schemas = []
+                schemas, continuous = [], False
                 body.pop("tools", None)
             elif "think" in body and "does not support thinking" in text:
                 payload["think"] = None
@@ -206,16 +351,28 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
         if tool_calls:
             assistant["tool_calls"] = tool_calls
         messages.append(assistant)
-        emit({"type": "assistant_end", "stats": stats, "model": model})
+        emit({"type": "assistant_end", "stats": stats, "model": model, "num_ctx": options["num_ctx"]})
+        if stats.get("prompt_eval_count"):
+            per_token = max(1.5, min(6.0, sent_chars / stats["prompt_eval_count"]))
 
         if not tool_calls:
+            # modalità continua: se il modello si ferma a metà lavoro, lo si sollecita a proseguire
+            if continuous and nudges < MAX_NUDGES and content.strip() and (used_tools or _WANTS_MORE.search(content)):
+                nudges += 1
+                messages.append({"role": "user", "content": NUDGE})
+                emit({"type": "auto_continue", "text": NUDGE})
+                continue
             break
+        nudges, used_tools = 0, True
 
         for call in tool_calls:
             fn = call.get("function") or {}
             name, args = fn.get("name", ""), fn.get("arguments") or {}
             emit({"type": "tool_call", "name": name, "args": args})
-            if name == "use_skill" and name in enabled:
+            if name == "task_done" and name in enabled:
+                finished = True
+                result = "Registrato: il lavoro si ferma qui."
+            elif name == "use_skill" and name in enabled:
                 result = (skills.load_for_agent(args.get("name", ""), args.get("file", "")) if isinstance(args, dict)
                           else skills.load_for_agent(""))
             elif name in enabled:
@@ -226,7 +383,7 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
                 result = f"Errore: lo strumento '{name}' non è disponibile o è disattivato."
             emit({"type": "tool_result", "name": name, "content": result})
             messages.append({"role": "tool", "tool_name": name, "content": result})
+        if finished:
+            break
     else:
-        emit({"type": "notice", "text": f"Interrotto dopo {MAX_STEPS} passaggi: limite di sicurezza raggiunto."})
-
-    emit({"type": "done"})
+        emit({"type": "notice", "text": f"Interrotto dopo {max_steps} passaggi: limite di sicurezza raggiunto."})

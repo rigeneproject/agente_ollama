@@ -7,8 +7,8 @@ const S = {
   models: [], tools: [], defaultSystem: '',
   convs: load(KEY.convs, []),
   currentId: load(KEY.current, null),
-  settings: Object.assign({ model: '', system: '', temperature: 0.7, num_ctx: 8192, think: true, tools: {} }, load(KEY.settings, {})),
-  busy: false, ctrl: null, liveStart: 0, open: new Set(), frame: 0,
+  settings: Object.assign({ model: '', system: '', temperature: 0.7, num_ctx: 8192, think: true, continuous: true, tools: {} }, load(KEY.settings, {})),
+  busy: false, ctrl: null, elevated: false, liveStart: 0, open: new Set(), frame: 0,
 };
 
 const save = () => {
@@ -103,14 +103,20 @@ function md(src) {
 }
 
 /* ------------------------------------------------------------ rendering */
-function toolLabel(name) { if (name === 'use_skill') return 'Skill'; const t = S.tools.find(t => t.name === name); return t ? t.label : name; }
+function toolLabel(name) { if (name === 'use_skill') return 'Skill'; if (name === 'task_done') return 'Lavoro concluso'; const t = S.tools.find(t => t.name === name); return t ? t.label : name; }
 
 function renderRange(conv, from, to, streaming) {
   const msgs = conv.messages;
   let html = '';
   for (let i = from; i < to; i++) {
     const m = msgs[i], last = i === msgs.length - 1;
-    if (m.role === 'user') {
+    if (conv.ctx && i === conv.ctx.start) {
+      const key = `${conv.id}:ctx`;
+      html += `<details class="compact-line" data-key="${key}"${S.open.has(key) ? ' open' : ''}><summary>Contesto compattato: i messaggi precedenti sono stati riassunti</summary><div class="md">${md(conv.ctx.summary)}</div></details>`;
+    }
+    if (m.role === 'user' && m.auto) {
+      html += '<div class="auto-line">↻ Prosecuzione automatica</div>';
+    } else if (m.role === 'user') {
       html += `<div class="msg user">${esc(m.content)}</div>`;
     } else if (m.role === 'error') {
       html += `<div class="msg error" role="alert">${esc(m.content)}</div>`;
@@ -157,7 +163,7 @@ function renderAll() {
     const split = S.busy ? S.liveStart : conv.messages.length;
     box.innerHTML = `<div id="past" style="display:contents">${renderRange(conv, 0, split, false)}</div><div id="live" style="display:contents">${S.busy ? renderRange(conv, split, conv.messages.length, true) : ''}</div>`;
   }
-  renderConvs();
+  renderConvs(); renderModes();
 }
 
 function renderLive() {
@@ -207,7 +213,23 @@ function handle(conv, ev) {
     case 'assistant_start': msgs.push({ role: 'assistant', content: '' }); break;
     case 'thinking': last.thinking = (last.thinking || '') + ev.text; break;
     case 'token': last.content += ev.text; break;
-    case 'assistant_end': last.stats = ev.stats; last.model = ev.model; break;
+    case 'assistant_end':
+      last.stats = ev.stats; last.model = ev.model;
+      if (ev.stats && ev.stats.prompt_eval_count && ev.num_ctx) {
+        conv.usage = Math.min(1, (ev.stats.prompt_eval_count + (ev.stats.eval_count || 0)) / ev.num_ctx);
+        renderModes();
+      }
+      break;
+    case 'auto_continue': msgs.push({ role: 'user', content: ev.text, auto: true }); break;
+    case 'compacting': showNotice('Compatto il contesto: riassumo la parte più vecchia della conversazione…'); break;
+    case 'compact': {
+      // ev.keep = quanti messaggi recenti restano nel contesto; il resto è sostituito dal riassunto
+      let i = msgs.length, n = ev.keep;
+      while (i > 0 && n > 0) { i--; if (msgs[i].role !== 'error') n--; }
+      conv.ctx = { summary: ev.summary, start: i };
+      showNotice('');
+      break;
+    }
     case 'tool_call': {
       const a = msgs.findLast(m => m.role === 'assistant');
       (a.tool_calls ||= []).push({ function: { name: ev.name, arguments: ev.args } });
@@ -236,7 +258,10 @@ async function send(text) {
 
   const body = {
     model,
-    messages: conv.messages.filter(m => m.role !== 'error')
+    summary: conv.ctx ? conv.ctx.summary : '',
+    continuous: S.settings.continuous,
+    elevated: S.elevated,
+    messages: conv.messages.slice(conv.ctx ? conv.ctx.start : 0).filter(m => m.role !== 'error')
       .map(({ role, content, tool_calls, tool_name }) => ({ role, content, tool_calls, tool_name })),
     tools: can('tools') ? enabledTools() : [],
     tools_ok: can('tools'),
@@ -272,6 +297,14 @@ async function send(text) {
     if (stick) chat.scrollTop = chat.scrollHeight;
     $('input').focus();
   }
+}
+
+function renderModes() {
+  const c = $('contBtn'), e = $('elevBtn'), conv = current();
+  c.setAttribute('aria-pressed', String(!!S.settings.continuous));
+  e.setAttribute('aria-pressed', String(S.elevated));
+  e.textContent = (S.elevated ? '🔓' : '🔒') + ' Permessi elevati' + (S.elevated ? ' attivi' : '');
+  $('ctxInfo').textContent = conv && conv.usage ? `Contesto ${Math.round(conv.usage * 100)}%` : '';
 }
 
 function setBusyUi() {
@@ -364,6 +397,12 @@ $('composer').addEventListener('submit', e => {
   if (!text.trim()) return;
   input.value = ''; autosize();
   send(text);
+});
+
+$('contBtn').addEventListener('click', () => { S.settings.continuous = !S.settings.continuous; save(); renderModes(); });
+$('elevBtn').addEventListener('click', () => {
+  if (!S.elevated && !confirm('Con i permessi elevati l\'agente può leggere, creare e sovrascrivere file in qualunque cartella del computer, non solo in quelle consentite.\n\nRestano attivi finché non li disattivi o non ricarichi la pagina. Attivarli?')) return;
+  S.elevated = !S.elevated; renderModes();
 });
 
 $('newChat').addEventListener('click', () => {

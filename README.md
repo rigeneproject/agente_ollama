@@ -8,7 +8,7 @@ Non ha dipendenze da installare: usa solo la libreria standard di Python.
 
 | Sezione | A cosa serve |
 |---|---|
-| **Chat** | Conversazione con un modello a scelta. L'agente usa strumenti (calcolatrice, data e ora, ricerca web, lettura di pagine, file) e mostra ogni passaggio. |
+| **Chat** | Conversazione con un modello a scelta. L'agente usa strumenti (calcolatrice, data e ora, ricerca web, lettura di pagine, file) e mostra ogni passaggio. Con **Lavoro continuo** porta a termine il compito senza fermarsi a chiedere di proseguire; quando la finestra di contesto si riempie, la parte più vecchia della conversazione viene riassunta in automatico. |
 | **Dot** | Agenti proattivi sempre attivi: si risvegliano da soli a intervalli o quando succede qualcosa, ricordano il lavoro tra un risveglio e l'altro e chiedono approvazione per le azioni che scegli. |
 | **Swarm** | Sciami di più modelli, ciascuno con un ruolo, che collaborano a turno sullo stesso compito. Per ogni membro si attiva o disattiva la modalità agentica. |
 | **Attività pianificate** | Richieste che l'agente esegue da solo a un orario, a intervalli o una volta sola. |
@@ -83,6 +83,7 @@ Limiti da conoscere:
 
 - Il server accetta connessioni solo da questo computer (`127.0.0.1`).
 - Gli strumenti per i file lavorano nella cartella `workspace/` e in quelle che aggiungi dalle impostazioni.
+- Il tasto **Permessi elevati** della chat consente all'agente di leggere e scrivere file in tutto il computer (escluse le cartelle del programma). Chiede conferma, vale solo per la chat e si disattiva ricaricando la pagina.
 - «Esegui Python» e i plugin eseguono codice sul tuo PC: sono disattivati finché non li attivi tu.
 - I tuoi dati (dot, attività, sciami, configurazione, token) stanno in `data/` e non lasciano il computer, salvo ciò che l'agente cerca sul web e i messaggi Telegram se configuri un bot.
 

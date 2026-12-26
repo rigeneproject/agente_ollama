@@ -229,3 +229,17 @@ details.think .body { color: var(--muted); white-space: pre-wrap; font-size: 13.
 .scroll-box { max-height: 340px; overflow-y: auto; }
 .mem-cat { margin: 10px 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .note a { color: var(--accent); }
+
+/* modalità della chat */
+.modes { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.mode { font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--line); background: transparent; color: inherit; opacity: .75; }
+.mode:hover { opacity: 1; }
+.mode[aria-pressed="true"] { opacity: 1; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.mode.danger[aria-pressed="true"] { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+#ctxInfo { font-size: 12px; opacity: .65; }
+.auto-line { align-self: center; font-size: 12px; opacity: .6; margin: 2px 0; }
+.compact-line { align-self: stretch; font-size: 13px; border-top: 1px dashed var(--line);
+                border-bottom: 1px dashed var(--line); padding: 6px 4px; margin: 6px 0; }
+.compact-line > summary { cursor: pointer; opacity: .75; text-align: center; }
+.compact-line .md { margin-top: 8px; }

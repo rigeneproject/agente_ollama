@@ -1,0 +1,199 @@
+'use strict';
+/* Sezioni Attività pianificate, Plugin e Skills. Usa gli helper definiti in app.js. */
+
+const P = { view: 'chat', timer: 0, tasks: [], plugins: [], skills: [], dirs: {} };
+
+async function api(path, body) {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Errore del server (${res.status})`);
+  return data;
+}
+const when = iso => iso ? new Date(iso).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+const pageError = e => { const el = $('pageError'); if (el) { el.textContent = e.message || String(e); el.hidden = false; } };
+
+const PAGES = {
+  tasks: { poll: true, title: 'Attività pianificate', add: '+ Nuova attività', load: loadTasks, form: taskForm,
+    note: 'Richieste che l\'agente esegue da solo all\'orario stabilito, con il modello scelto. Vengono eseguite una alla volta e solo mentre il server dell\'agente è acceso.' },
+  plugins: { title: 'Plugin', add: '↻ Ricarica', load: loadPlugins,
+    note: 'I plugin aggiungono nuovi strumenti all\'agente. Ogni plugin è un file Python: attivandolo il suo codice viene eseguito sul tuo PC, quindi attiva solo quelli di cui ti fidi.' },
+  skills: { title: 'Skills', add: '+ Nuova skill', load: loadSkills, form: skillForm,
+    note: 'Una skill è un insieme di istruzioni per un compito specifico. L\'agente la carica da solo quando serve; puoi anche richiamarla scrivendo /identificativo all\'inizio del messaggio.' },
+};
+
+function showView(view) {
+  P.view = view;
+  clearInterval(P.timer);
+  if (typeof stopSwarmRun === 'function') { stopSwarmRun(); SW.run = null; }
+  $('viewChat').hidden = view !== 'chat';
+  $('viewPage').hidden = view === 'chat';
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  $('app').classList.remove('side-open');
+  if (view === 'chat') { loadTools(); return; }
+  const page = PAGES[view];
+  $('pageTitle').textContent = page.title;
+  $('pageActions').innerHTML = `<button type="button" class="btn primary" id="pageAdd">${page.add}</button>`;
+  $('pageBody').innerHTML = `<p class="note">${esc(page.note)}</p><div class="form-error" id="pageError" hidden role="alert"></div><div id="pageForm"></div><div id="pageList" style="display:contents"></div>`;
+  page.load().catch(pageError);
+  if (page.poll) P.timer = setInterval(() => page.load().catch(() => {}), 4000);
+}
+
+/* ------------------------------------------------------------ attività */
+function scheduleText(t) {
+  if (t.kind === 'interval') return t.minutes % 60 === 0 ? `ogni ${t.minutes / 60} ${t.minutes === 60 ? 'ora' : 'ore'}` : `ogni ${t.minutes} minuti`;
+  if (t.kind === 'daily') return `ogni giorno alle ${t.time}`;
+  return `una volta, ${when(t.at)}`;
+}
+
+async function loadTasks() {
+  P.tasks = (await api('/api/tasks')).tasks;
+  if (P.view !== 'tasks') return;
+  $('pageList').innerHTML = P.tasks.length ? P.tasks.map(t => {
+    const state = t.running ? '<span class="chip ok">in esecuzione…</span>' : t.enabled ? '<span class="chip ok">attiva</span>' : '<span class="chip">in pausa</span>';
+    const runs = (t.runs || []).map((r, k) => {
+      const key = `task:${t.id}:${r.started}`;
+      return `<details class="step" data-key="${key}"${S.open.has(key) || (k === 0 && S.open.has('task:' + t.id + ':latest')) ? ' open' : ''}><summary><span class="name">${when(r.started)}</span><span class="preview">${esc((r.tools || []).map(toolLabel).join(', '))}</span><span class="state">${r.ok ? 'completata' : 'errore'}</span></summary><div class="body run-out">${r.error ? `<div class="form-error">${esc(r.error)}</div>` : ''}<div class="md">${md(r.output || (r.error ? '' : '(nessuna risposta)'))}</div></div></details>`;
+    }).join('');
+    return `<div class="card" data-id="${t.id}">
+      <div class="card-head"><div class="grow"><h3>${esc(t.name)}</h3><p>${esc(scheduleText(t))} · ${esc(t.model)} · prossima esecuzione: ${t.enabled ? when(t.next_run) : '—'}</p></div>
+      <div class="actions">${state}<button type="button" class="btn" data-act="run"${t.running ? ' disabled' : ''}>▶ Esegui ora</button><button type="button" class="btn" data-act="toggle">${t.enabled ? 'Pausa' : 'Riattiva'}</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
+      <div class="prompt">${esc(t.prompt)}</div>
+      ${runs ? `<div class="runs"><p>Ultime esecuzioni</p>${runs}</div>` : '<p>Non ancora eseguita.</p>'}</div>`;
+  }).join('') : '<div class="card"><p>Nessuna attività pianificata. Creane una con «Nuova attività»: ad esempio «Ogni mattina alle 8 cerca le notizie di tecnologia e salvane un riassunto in notizie.md».</p></div>';
+}
+
+function taskForm(t = {}) {
+  const kind = t.kind || 'daily';
+  const models = S.models.map(m => `<option${m.name === (t.model || $('model').value) ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
+  const local = new Date(Date.now() + 3600e3 - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+  return `<form class="card form" id="itemForm" data-id="${t.id || ''}">
+    <h3>${t.id ? 'Modifica attività' : 'Nuova attività'}</h3>
+    <label>Nome<input type="text" name="name" required maxlength="80" value="${esc(t.name || '')}"></label>
+    <label>Richiesta per l'agente<textarea name="prompt" required placeholder="Es. Cerca sul web le notizie di oggi sull'intelligenza artificiale e salva un riassunto in notizie.md">${esc(t.prompt || '')}</textarea></label>
+    <div class="row">
+      <label>Modello<select name="model">${models}</select></label>
+      <label>Quando<select name="kind"><option value="daily"${kind === 'daily' ? ' selected' : ''}>Ogni giorno a un orario</option><option value="interval"${kind === 'interval' ? ' selected' : ''}>A intervalli regolari</option><option value="once"${kind === 'once' ? ' selected' : ''}>Una volta sola</option></select></label>
+      <label data-kind="daily">Orario<input type="time" name="time" value="${esc(t.time || '08:00')}"></label>
+      <label data-kind="interval">Ogni quanti minuti<input type="number" name="minutes" min="1" max="43200" value="${t.minutes || 60}"></label>
+      <label data-kind="once">Data e ora<input type="datetime-local" name="at" value="${esc((t.at || local).slice(0, 16))}"></label>
+    </div>
+    <p class="note">Userà gli strumenti attivi ora nelle impostazioni della chat (${enabledTools().length}): ${esc(enabledTools().map(toolLabel).join(', ') || 'nessuno')}.</p>
+    <div class="buttons"><button class="btn primary" type="submit">Salva</button><button class="btn" type="button" data-act="cancel">Annulla</button></div>
+  </form>`;
+}
+
+function syncKind() {
+  const form = $('itemForm'), kind = form?.elements.kind?.value;
+  if (kind) form.querySelectorAll('[data-kind]').forEach(l => { l.hidden = l.dataset.kind !== kind; });
+}
+
+/* ------------------------------------------------------------ plugin */
+async function loadPlugins() {
+  const data = await api('/api/plugins');
+  P.plugins = data.plugins; P.dirs.plugins = data.dir;
+  if (P.view !== 'plugins') return;
+  $('pageList').innerHTML = (P.plugins.length ? P.plugins.map(p => `<div class="card" data-id="${esc(p.id)}">
+      <div class="card-head"><div class="grow"><h3>${esc(p.id)}</h3><p>${esc(p.description || 'Nessuna descrizione')} · <code>${esc(p.file)}</code></p></div>
+      <div class="actions">${p.error ? '<span class="chip err">errore</span>' : ''}<label class="switch"><input type="checkbox" data-act="toggle"${p.enabled ? ' checked' : ''}> Attivo</label></div></div>
+      ${p.error ? `<p class="form-error">${esc(p.error)}</p>` : ''}
+      ${p.tools.map(t => `<p>🔧 <code>${esc(t.name)}</code> — ${esc(t.description)}</p>`).join('')}</div>`).join('')
+    : '<div class="card"><p>Nessun plugin trovato.</p></div>')
+    + `<div class="card"><h3>Aggiungere un plugin</h3><p>Copia un file <code>.py</code> nella cartella <code>${esc(data.dir)}</code>, premi «Ricarica» e attivalo. Il file deve definire una lista <code>TOOLS</code> con nome, descrizione, parametri e funzione di ogni strumento: usa <code>sistema.py</code> come modello. Dopo aver modificato un plugin attivo, premi «Ricarica».</p></div>`;
+}
+
+/* ------------------------------------------------------------ skills */
+async function loadSkills() {
+  const data = await api('/api/skills');
+  P.skills = data.skills; P.dirs.skills = data.dir;
+  if (P.view !== 'skills') return;
+  $('pageList').innerHTML = P.skills.length ? P.skills.map(s => `<div class="card" data-id="${esc(s.slug)}">
+      <div class="card-head"><div class="grow"><h3>${esc(s.name)}</h3><p>${esc(s.description || 'Nessuna descrizione')} · richiamo: <code>/${esc(s.slug)}</code></p></div>
+      <div class="actions"><label class="switch"><input type="checkbox" data-act="toggle"${s.enabled ? ' checked' : ''}> Attiva</label><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
+      <div class="prompt">${esc(s.body)}</div></div>`).join('')
+    : '<div class="card"><p>Nessuna skill. Creane una con «Nuova skill».</p></div>';
+}
+
+function skillForm(s = {}) {
+  return `<form class="card form" id="itemForm" data-id="${esc(s.slug || '')}">
+    <h3>${s.slug ? 'Modifica skill' : 'Nuova skill'}</h3>
+    <label>Nome<input type="text" name="name" required maxlength="60" value="${esc(s.name || '')}"></label>
+    <label>Quando usarla (descrizione che l'agente legge per decidere)<input type="text" name="description" maxlength="200" value="${esc(s.description || '')}" placeholder="Es. Scrivere email formali in italiano"></label>
+    <label>Istruzioni<textarea name="body" required rows="8" placeholder="Passi e regole che l'agente deve seguire…">${esc(s.body || '')}</textarea></label>
+    <div class="buttons"><button class="btn primary" type="submit">Salva</button><button class="btn" type="button" data-act="cancel">Annulla</button></div>
+  </form>`;
+}
+
+/* ------------------------------------------------------------ eventi */
+function openForm(item) {
+  $('pageForm').innerHTML = PAGES[P.view].form(item);
+  syncKind();
+  $('itemForm').elements.name.focus();
+  $('page').scrollTop = 0;
+}
+
+$('nav').addEventListener('click', e => { const b = e.target.closest('button[data-view]'); if (b) showView(b.dataset.view); });
+$('newChat').addEventListener('click', () => { if (P.view !== 'chat') showView('chat'); });
+$('convList').addEventListener('click', () => { if (P.view !== 'chat') showView('chat'); });
+
+$('pageActions').addEventListener('click', async e => {
+  if (e.target.id !== 'pageAdd') return;
+  $('pageError').hidden = true;
+  if (P.view === 'plugins') {
+    try { await api('/api/plugins/reload', {}); await loadPlugins(); } catch (err) { pageError(err); }
+  } else openForm();
+});
+
+$('pageBody').addEventListener('change', async e => {
+  if (PAGES[P.view].own) return;
+  if (e.target.name === 'kind') return syncKind();
+  if (e.target.dataset.act !== 'toggle') return;
+  const id = e.target.closest('.card').dataset.id;
+  $('pageError').hidden = true;
+  try {
+    if (P.view === 'plugins') await api('/api/plugins/toggle', { id, enabled: e.target.checked });
+    else if (P.view === 'skills') await api('/api/skills', { ...P.skills.find(s => s.slug === id), enabled: e.target.checked });
+  } catch (err) { pageError(err); }
+  PAGES[P.view].load().catch(pageError);
+});
+
+$('pageBody').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (act === 'cancel') { $('pageForm').innerHTML = ''; return; }
+  if (PAGES[P.view].own) return;   // gestito dal file della sezione
+  const id = btn.closest('.card').dataset.id;
+  $('pageError').hidden = true;
+  try {
+    if (P.view === 'tasks') {
+      const task = P.tasks.find(t => t.id === id);
+      if (act === 'edit') return openForm(task);
+      if (act === 'run') { await api('/api/tasks/run', { id }); S.open.add(`task:${id}:latest`); }
+      if (act === 'toggle') await api('/api/tasks/toggle', { id, enabled: !task.enabled });
+      if (act === 'delete') { if (!confirm(`Eliminare l'attività «${task.name}»?`)) return; await api('/api/tasks/delete', { id }); }
+    } else if (P.view === 'skills') {
+      const skill = P.skills.find(s => s.slug === id);
+      if (act === 'edit') return openForm(skill);
+      if (act === 'delete') { if (!confirm(`Eliminare la skill «${skill.name}»?`)) return; await api('/api/skills/delete', { slug: id }); }
+    }
+    await PAGES[P.view].load();
+  } catch (err) { pageError(err); }
+});
+
+$('pageBody').addEventListener('submit', async e => {
+  if (PAGES[P.view].own) return;   // gestito dal file della sezione
+  e.preventDefault();
+  const form = e.target, data = Object.fromEntries(new FormData(form));
+  $('pageError').hidden = true;
+  try {
+    if (P.view === 'tasks') {
+      const old = P.tasks.find(t => t.id === form.dataset.id);
+      await api('/api/tasks', { ...data, id: form.dataset.id || undefined, tools: enabledTools(), enabled: old ? old.enabled : true });
+    } else {
+      const old = P.skills.find(s => s.slug === form.dataset.id);
+      await api('/api/skills', { ...data, slug: form.dataset.id || undefined, enabled: old ? old.enabled : true });
+    }
+    $('pageForm').innerHTML = '';
+    await PAGES[P.view].load();
+  } catch (err) { pageError(err); }
+});

@@ -1,0 +1,9 @@
+# dati locali dell'utente: conversazioni dei dot, attività, configurazione, token
+data/
+workspace/
+test/
+uevr57/
+.claude/
+__pycache__/
+*.pyc
+*.log

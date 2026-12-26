@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agente Ollama</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo">◆</span> Agente Ollama</div>
+    <div class="nav" id="nav">
+      <button type="button" data-view="chat" class="active">💬 Chat</button>
+      <button type="button" data-view="dots">🟢 Dot</button>
+      <button type="button" data-view="swarm">🐝 Swarm</button>
+      <button type="button" data-view="tasks">⏰ Attività pianificate</button>
+      <button type="button" data-view="plugins">🧩 Plugin</button>
+      <button type="button" data-view="skills">📚 Skills</button>
+    </div>
+    <button id="newChat" class="btn primary">+ Nuova chat</button>
+    <nav id="convList" aria-label="Conversazioni"></nav>
+    <div class="side-foot" id="hostInfo"></div>
+  </aside>
+
+  <main>
+   <div id="viewPage" class="view" hidden>
+    <header>
+      <button class="icon-btn menu-btn" aria-label="Mostra menu">☰</button>
+      <h1 id="pageTitle"></h1>
+      <span class="spacer"></span>
+      <span id="pageActions"></span>
+    </header>
+    <section id="page"><div id="pageBody"></div></section>
+   </div>
+   <div id="viewChat" class="view">
+    <header>
+      <button class="icon-btn menu-btn" aria-label="Mostra menu">☰</button>
+      <label class="model-pick">
+        <span>Modello</span>
+        <select id="model" aria-label="Modello"></select>
+      </label>
+      <span id="caps"></span>
+      <span class="spacer"></span>
+      <button id="settingsBtn" class="btn" aria-expanded="false">⚙ Impostazioni</button>
+    </header>
+
+    <div id="banner" hidden></div>
+
+    <section id="chat" aria-live="polite">
+      <div id="messages"></div>
+    </section>
+
+    <form id="composer">
+      <div id="notice" hidden></div>
+      <div class="input-row">
+        <textarea id="input" rows="1" placeholder="Scrivi un messaggio… (Invio per inviare, Maiusc+Invio per andare a capo)"></textarea>
+        <button id="send" class="btn primary" type="submit">Invia</button>
+      </div>
+    </form>
+   </div>
+  </main>
+
+  <aside id="settings" hidden>
+    <div class="settings-head">
+      <h2>Impostazioni</h2>
+      <button id="closeSettings" class="icon-btn" aria-label="Chiudi">✕</button>
+    </div>
+
+    <h3>Strumenti dell'agente</h3>
+    <div id="toolList"></div>
+    <h3>Cartelle consentite</h3>
+    <p class="hint" id="workspaceInfo"></p>
+    <div id="folderList"></div>
+    <form id="folderForm" class="folder-add">
+      <input type="text" id="folderPath" placeholder="C:\percorso\della\cartella" aria-label="Percorso della cartella da consentire">
+      <button class="btn" type="submit">Aggiungi</button>
+    </form>
+    <p class="form-error" id="folderError" hidden role="alert"></p>
+
+    <h3>Generazione</h3>
+    <label class="check"><input type="checkbox" id="think"> <span>Ragionamento (modelli che lo supportano)</span></label>
+    <label class="field">Temperatura: <output id="tempOut"></output>
+      <input type="range" id="temperature" min="0" max="1.5" step="0.1">
+    </label>
+    <label class="field">Finestra di contesto (token)
+      <select id="numCtx">
+        <option value="4096">4.096</option>
+        <option value="8192">8.192</option>
+        <option value="16384">16.384</option>
+        <option value="32768">32.768</option>
+        <option value="65536">65.536</option>
+      </select>
+    </label>
+
+    <h3>Istruzioni di sistema</h3>
+    <textarea id="system" rows="7" placeholder="Lascia vuoto per usare le istruzioni predefinite"></textarea>
+    <p class="hint">Le impostazioni e le conversazioni restano salvate in questo browser.</p>
+  </aside>
+</div>
+<script src="/app.js"></script>
+<script src="/pages.js"></script>
+<script src="/swarm.js"></script>
+<script src="/dots.js"></script>
+</body>
+</html>

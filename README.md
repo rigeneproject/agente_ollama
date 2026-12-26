@@ -1,0 +1,105 @@
+# Agente Ollama
+
+Un agente di intelligenza artificiale che gira interamente sul tuo computer con i modelli di [Ollama](https://ollama.com), con interfaccia nel browser su `http://localhost:5000`.
+
+Non ha dipendenze da installare: usa solo la libreria standard di Python.
+
+## Cosa fa
+
+| Sezione | A cosa serve |
+|---|---|
+| **Chat** | Conversazione con un modello a scelta. L'agente usa strumenti (calcolatrice, data e ora, ricerca web, lettura di pagine, file) e mostra ogni passaggio. |
+| **Dot** | Agenti proattivi sempre attivi: si risvegliano da soli a intervalli o quando succede qualcosa, ricordano il lavoro tra un risveglio e l'altro e chiedono approvazione per le azioni che scegli. |
+| **Swarm** | Sciami di più modelli, ciascuno con un ruolo, che collaborano a turno sullo stesso compito. Per ogni membro si attiva o disattiva la modalità agentica. |
+| **Attività pianificate** | Richieste che l'agente esegue da solo a un orario, a intervalli o una volta sola. |
+| **Plugin** | File Python nella cartella `plugins/` che aggiungono strumenti all'agente. |
+| **Skills** | Istruzioni riutilizzabili (file Markdown in `skills/`) che l'agente carica quando servono o che richiami con `/nome`. |
+
+## Requisiti
+
+- Python 3.10 o successivo
+- [Ollama](https://ollama.com/download) in esecuzione, con almeno un modello che supporti gli strumenti, ad esempio:
+
+```
+ollama pull qwen3:4b
+```
+
+## Installazione
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/rigeneproject/agente_ollama/main/install.ps1 | iex
+```
+
+**Linux e macOS**:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rigeneproject/agente_ollama/main/install.sh | sh
+```
+
+L'installazione scarica l'ultima release nella cartella `agente_ollama` della tua home (per cambiarla imposta la variabile `AGENTE_OLLAMA_DIR`). Rieseguire lo stesso comando aggiorna il programma senza toccare i tuoi dati.
+
+In alternativa scarica `agente_ollama.zip` dalla pagina [Releases](https://github.com/rigeneproject/agente_ollama/releases), estrailo e avvia come indicato sotto.
+
+## Avvio
+
+- **Windows**: doppio clic su `avvia.bat` (o sul collegamento «Agente Ollama» creato sul Desktop).
+- **Linux e macOS**: `./avvia.sh`
+- **A mano, ovunque**: `python app.py` (o `python3 app.py`) e apri `http://localhost:5000`.
+
+Per usare un'altra porta imposta la variabile `PORT`, ad esempio `PORT=5050 ./avvia.sh`. Su macOS la porta 5000 è spesso occupata da AirPlay.
+
+Se Ollama non è sulla macchina locale o usa un'altra porta, imposta `OLLAMA_HOST`.
+
+### Sempre acceso (Windows)
+
+`attiva_avvio_automatico.bat` registra un'attività di Windows che avvia l'agente all'accesso e lo riavvia se si ferma. `disattiva_avvio_automatico.bat` la rimuove e ferma l'agente. Su Linux e macOS questo automatismo non è incluso: puoi avviare `guardiano.pyw` con il gestore di servizi che preferisci.
+
+## I dot
+
+Un dot unisce un modello a un'architettura persistente e guidata dagli eventi:
+
+1. **Ciclo asincrono** — heartbeat a intervalli o a un orario; eventi: un tuo messaggio, file cambiati in una cartella osservata, un evento inviato da un altro programma del PC (`POST /api/dots/event`).
+2. **Memoria su disco** — diario dei risvegli, note ricercabili per parole chiave, registro dei compiti (aperto, in attesa, completato).
+3. **Strumenti** — quelli dell'agente, i plugin e strumenti propri per compiti, memoria e notifiche.
+4. **Perimetro ristretto** — ogni dot lavora nella propria cartella; puoi aprirgli altre cartelle in sola lettura o in scrittura.
+5. **Approvazione umana** — per ogni strumento scegli: disattivato, automatico o «chiedi conferma». Nel terzo caso l'azione resta sospesa finché non approvi, dall'interfaccia o da Telegram.
+6. **Gestione del contesto** — ogni risveglio parte da uno stato compatto e il diario più vecchio viene riassunto; un modello leggero gestisce la routine e può passare la mano a un modello più grande.
+7. **Canale asincrono** — messaggi nell'interfaccia e, se lo configuri, un bot Telegram per scrivergli dal telefono e ricevere notifiche e file.
+
+Limiti da conoscere:
+
+- Il perimetro è fatto di restrizioni sulle cartelle e di approvazioni, non di un container: lo strumento «Esegui Python» non è isolato dal resto del PC. Lascialo disattivato o su «chiedi conferma».
+- La memoria semantica è una ricerca per parole chiave sulle note, non un database vettoriale.
+- I connettori esterni si aggiungono come plugin; non è incluso un client MCP né l'accesso a email e calendari.
+- L'evento esterno è accettato solo da programmi sullo stesso computer.
+- I dot lavorano finché il server è acceso.
+
+## Sicurezza
+
+- Il server accetta connessioni solo da questo computer (`127.0.0.1`).
+- Gli strumenti per i file lavorano nella cartella `workspace/` e in quelle che aggiungi dalle impostazioni.
+- «Esegui Python» e i plugin eseguono codice sul tuo PC: sono disattivati finché non li attivi tu.
+- I tuoi dati (dot, attività, sciami, configurazione, token) stanno in `data/` e non lasciano il computer, salvo ciò che l'agente cerca sul web e i messaggi Telegram se configuri un bot.
+
+## Struttura
+
+```
+app.py          server web e API
+agent.py        ciclo dell'agente con Ollama
+tools.py        strumenti integrati e perimetro delle cartelle
+dots.py         dot: sensori, memoria, approvazioni, Telegram
+swarm.py        sciami di modelli
+scheduler.py    attività pianificate
+plugins.py      caricamento dei plugin        plugins/   i tuoi plugin
+skills.py       gestione delle skills         skills/    le tue skills
+guardiano.pyw   tiene acceso il server
+static/         interfaccia web
+```
+
+Provato su Windows 11 con Python 3.14. Gli script per Linux e macOS non sono stati ancora provati su quei sistemi: segnala eventuali problemi nelle Issues.
+
+## Licenza
+
+MIT: vedi il file [LICENSE](LICENSE).

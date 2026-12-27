@@ -194,6 +194,53 @@ def gh_write_file(conn, path, content, message, repo="", branch=""):
     return f"File salvato nel repository con il commit {item['commit']['sha'][:7]}: {item['content']['html_url']}"
 
 
+def gh_branches(conn, repo=""):
+    repo = _repo(conn, repo)
+    default = github(conn["secret"], "GET", f"/repos/{repo}").get("default_branch", "")
+    rows = github(conn["secret"], "GET", f"/repos/{repo}/branches", {"per_page": 100})
+    return "\n".join(f"- {b['name']}{' (principale)' if b['name'] == default else ''} → {b['commit']['sha'][:7]}"
+                     for b in rows) or "Nessun ramo."
+
+
+def gh_create_branch(conn, branch, repo="", source=""):
+    repo = _repo(conn, repo)
+    branch = str(branch).strip()
+    if not re.fullmatch(r"[\w./-]{1,200}", branch) or ".." in branch or branch.startswith("/") or branch.endswith("/"):
+        raise ValueError("nome del ramo non valido.")
+    source = str(source or "").strip() or github(conn["secret"], "GET", f"/repos/{repo}")["default_branch"]
+    sha = github(conn["secret"], "GET", f"/repos/{repo}/git/ref/heads/{urllib.parse.quote(source)}")["object"]["sha"]
+    github(conn["secret"], "POST", f"/repos/{repo}/git/refs", body={"ref": "refs/heads/" + branch, "sha": sha})
+    return f"Ramo «{branch}» creato in {repo} a partire da «{source}» ({sha[:7]})."
+
+
+def gh_pulls(conn, repo="", state="open"):
+    repo = _repo(conn, repo)
+    rows = github(conn["secret"], "GET", f"/repos/{repo}/pulls",
+                  {"state": state if state in ("open", "closed", "all") else "open", "per_page": 30})
+    return "\n".join(f"- #{p['number']} [{p['state']}{', bozza' if p.get('draft') else ''}] {p['title']} "
+                     f"({p['head']['ref']} → {p['base']['ref']}, di {p['user']['login']})" for p in rows) or "Nessuna pull request."
+
+
+def gh_pull(conn, number, repo=""):
+    repo = _repo(conn, repo)
+    p = github(conn["secret"], "GET", f"/repos/{repo}/pulls/{int(number)}")
+    files = github(conn["secret"], "GET", f"/repos/{repo}/pulls/{int(number)}/files", {"per_page": 100})
+    text = (f"#{p['number']} {p['title']} [{'unita' if p.get('merged') else p['state']}{', bozza' if p.get('draft') else ''}] "
+            f"{p['head']['ref']} → {p['base']['ref']}, di {p['user']['login']}\n{p['html_url']}\n\n{p.get('body') or '(senza descrizione)'}"
+            f"\n\nFile modificati ({len(files)}):")
+    for f in files:
+        text += f"\n\n--- {f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})\n{(f.get('patch') or '')[:3000]}"
+    return _clip(text)
+
+
+def gh_create_pr(conn, title, head, body="", base="", repo="", draft=False):
+    repo = _repo(conn, repo)
+    base = str(base or "").strip() or github(conn["secret"], "GET", f"/repos/{repo}")["default_branch"]
+    p = github(conn["secret"], "POST", f"/repos/{repo}/pulls",
+               body={"title": str(title)[:250], "head": str(head).strip(), "base": base, "body": str(body), "draft": bool(draft)})
+    return f"Pull request #{p['number']} aperta ({head} → {base}): {p['html_url']}"
+
+
 def _schema(name, description, properties=None, required=None):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
         "type": "object", "properties": properties or {}, "required": required or []}}}
@@ -221,6 +268,24 @@ GITHUB_TOOLS = [
      "Cerca su GitHub issue, codice o repository.",
      {"query": {"type": "string", "description": "Testo da cercare, con la sintassi di ricerca di GitHub"},
       "kind": {"type": "string", "enum": ["issues", "code", "repositories"], "description": "Dove cercare, predefinito issues"}}, ["query"]),
+    ("github_branches", gh_branches, "GitHub: elenco rami", False,
+     "Elenca i rami (branch) di un repository.", {"repo": _REPO}, []),
+    ("github_pulls", gh_pulls, "GitHub: elenco pull request", False,
+     "Elenca le pull request di un repository.",
+     {"repo": _REPO, "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "Stato, predefinito open"}}, []),
+    ("github_pull", gh_pull, "GitHub: leggi pull request", False,
+     "Legge una pull request: descrizione, rami e modifiche ai file.",
+     {"number": {"type": "integer", "description": "Numero della pull request"}, "repo": _REPO}, ["number"]),
+    ("github_create_branch", gh_create_branch, "GitHub: crea ramo", True,
+     "Crea un nuovo ramo (branch) in un repository. Poi usa github_write_file indicando quel ramo per caricarvi i file.",
+     {"branch": {"type": "string", "description": "Nome del nuovo ramo, es. agents/nome/2026-01-31"}, "repo": _REPO,
+      "source": {"type": "string", "description": "Ramo di partenza (facoltativo: predefinito quello principale)"}}, ["branch"]),
+    ("github_create_pr", gh_create_pr, "GitHub: apri pull request", True,
+     "Apre una pull request da un ramo verso un altro.",
+     {"title": {"type": "string", "description": "Titolo"}, "head": {"type": "string", "description": "Ramo con le modifiche"},
+      "body": {"type": "string", "description": "Descrizione (Markdown)"},
+      "base": {"type": "string", "description": "Ramo di destinazione (facoltativo: predefinito quello principale)"}, "repo": _REPO,
+      "draft": {"type": "boolean", "description": "true per aprirla come bozza"}}, ["title", "head"]),
     ("github_create_issue", gh_create_issue, "GitHub: crea issue", True,
      "Crea una nuova issue in un repository.",
      {"title": {"type": "string", "description": "Titolo"}, "body": {"type": "string", "description": "Testo (Markdown)"}, "repo": _REPO}, ["title"]),

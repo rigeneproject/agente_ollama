@@ -8,6 +8,7 @@ import re
 import urllib.error
 import urllib.request
 
+import providers
 import skills
 import tools
 
@@ -57,8 +58,8 @@ DEFAULT_SYSTEM = (
 )
 
 
-class OllamaError(Exception):
-    pass
+# errore di un modello, locale o online: chi chiama l'agente intercetta questa sola classe
+OllamaError = providers.ProviderError
 
 
 def _request(path, body=None, timeout=600):
@@ -81,8 +82,15 @@ def _request(path, body=None, timeout=600):
 
 
 def list_models():
-    with _request("/api/tags", timeout=10) as resp:
-        data = json.load(resp)
+    """Modelli locali di Ollama più quelli online collegati con una chiave API."""
+    online = providers.models()
+    try:
+        with _request("/api/tags", timeout=10) as resp:
+            data = json.load(resp)
+    except OllamaError:
+        if not online:
+            raise
+        return online        # Ollama spento: restano utilizzabili i modelli online
     models = []
     for m in data.get("models", []):
         details = m.get("details") or {}
@@ -94,7 +102,7 @@ def list_models():
             "capabilities": m.get("capabilities"),
         })
     models.sort(key=lambda m: m["name"])
-    return models
+    return models + online
 
 
 def _clean_messages(messages):
@@ -169,8 +177,11 @@ def _summarize(model, old, num_ctx, think):
                     "incontrati, e che cosa resta da fare. Sii preciso e sintetico.\n\n-----\n"
                     + _transcript(old, int(num_ctx * 1.8))}]}
     try:
-        with _request("/api/chat", body) as resp:
-            text = (json.load(resp).get("message") or {}).get("content") or ""
+        if providers.split(model)[0]:
+            text = providers.chat(model, body["messages"], options={"temperature": 0.2})["content"]
+        else:
+            with _request("/api/chat", body) as resp:
+                text = (json.load(resp).get("message") or {}).get("content") or ""
     except (OllamaError, ValueError, OSError):
         text = ""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).split(ORIGINAL_MARK.strip())[0].strip()[:6000]
@@ -210,6 +221,8 @@ def _compact(model, messages, num_ctx, per_token, think, emit):
     elif ORIGINAL_MARK in old[0]["content"]:
         summary += old[0]["content"][old[0]["content"].index(ORIGINAL_MARK):]
     emit({"type": "compact", "summary": summary, "keep": len(messages) - start})
+    # i blocchi di ragionamento di Claude valgono solo per la cronologia in cui sono nati
+    providers._strip_thinking(messages[start:])
     return [messages[0], {"role": "user", "content": SUMMARY_PREFIX + summary}] + messages[start:]
 
 
@@ -278,6 +291,9 @@ def run_agent(payload, emit, extra_tools=None, gate=None):
         pass
     # senza un valore esplicito Ollama può allocare l'intero contesto del modello (decine di GB)
     options.setdefault("num_ctx", 8192)
+    if providers.split(model)[0]:
+        # modello online: la soglia di compattazione dipende dal modello, non dalla memoria del PC
+        options["num_ctx"] = providers.context_window(model)
 
     continuous = bool(payload.get("continuous")) and payload.get("tools_ok", True)
     if continuous:
@@ -305,51 +321,24 @@ def _loop(payload, emit, gate, model, messages, registry, enabled, schemas, opti
             if compacted:
                 messages[:] = compacted
         sent_chars = _chars(messages, schemas)
-        body = {"model": model, "messages": messages, "stream": True, "options": options}
-        if schemas:
-            body["tools"] = schemas
-        if payload.get("think") is not None:
-            body["think"] = bool(payload["think"])
-
-        try:
-            resp = _request("/api/chat", body)
-        except OllamaError as exc:
-            text = str(exc).lower()
-            if schemas and "does not support tools" in text:
-                emit({"type": "notice", "text": f"{model} non supporta gli strumenti: risponde come semplice chat."})
-                schemas, continuous = [], False
-                body.pop("tools", None)
-            elif "think" in body and "does not support thinking" in text:
-                payload["think"] = None
-                body.pop("think", None)
-            else:
-                raise
-            resp = _request("/api/chat", body)
-
-        emit({"type": "assistant_start"})
-        content, tool_calls, stats = "", [], {}
-        with resp:
-            for line in resp:
-                line = line.strip()
-                if not line:
-                    continue
-                chunk = json.loads(line)
-                if chunk.get("error"):
-                    raise OllamaError(chunk["error"])
-                msg = chunk.get("message") or {}
-                if msg.get("thinking"):
-                    emit({"type": "thinking", "text": msg["thinking"]})
-                if msg.get("content"):
-                    content += msg["content"]
-                    emit({"type": "token", "text": msg["content"]})
-                if msg.get("tool_calls"):
-                    tool_calls.extend(msg["tool_calls"])
-                if chunk.get("done"):
-                    stats = {k: chunk.get(k) for k in ("eval_count", "eval_duration", "prompt_eval_count")}
+        blocks = None
+        if providers.split(model)[0]:
+            emit({"type": "assistant_start"})
+            turn = providers.chat(model, messages, schemas, options, payload.get("think"),
+                                  lambda t: emit({"type": "token", "text": t}),
+                                  lambda t: emit({"type": "thinking", "text": t}))
+            content, tool_calls, stats, blocks = turn["content"], turn["tool_calls"], turn["stats"], turn["blocks"]
+            if turn["notice"]:
+                emit({"type": "notice", "text": turn["notice"]})
+        else:
+            content, tool_calls, stats, schemas, continuous = _ollama_turn(
+                payload, emit, model, messages, schemas, options, continuous)
 
         assistant = {"role": "assistant", "content": content}
         if tool_calls:
             assistant["tool_calls"] = tool_calls
+        if blocks:
+            assistant["_blocks"] = blocks
         messages.append(assistant)
         emit({"type": "assistant_end", "stats": stats, "model": model, "num_ctx": options["num_ctx"]})
         if stats.get("prompt_eval_count"):
@@ -387,3 +376,49 @@ def _loop(payload, emit, gate, model, messages, registry, enabled, schemas, opti
             break
     else:
         emit({"type": "notice", "text": f"Interrotto dopo {max_steps} passaggi: limite di sicurezza raggiunto."})
+
+
+def _ollama_turn(payload, emit, model, messages, schemas, options, continuous):
+    """Un turno con un modello locale: invia la richiesta a Ollama e ne trasmette la risposta."""
+    body = {"model": model, "messages": messages, "stream": True, "options": options}
+    if schemas:
+        body["tools"] = schemas
+    if payload.get("think") is not None:
+        body["think"] = bool(payload["think"])
+
+    try:
+        resp = _request("/api/chat", body)
+    except OllamaError as exc:
+        text = str(exc).lower()
+        if schemas and "does not support tools" in text:
+            emit({"type": "notice", "text": f"{model} non supporta gli strumenti: risponde come semplice chat."})
+            schemas, continuous = [], False
+            body.pop("tools", None)
+        elif "think" in body and "does not support thinking" in text:
+            payload["think"] = None
+            body.pop("think", None)
+        else:
+            raise
+        resp = _request("/api/chat", body)
+
+    emit({"type": "assistant_start"})
+    content, tool_calls, stats = "", [], {}
+    with resp:
+        for line in resp:
+            line = line.strip()
+            if not line:
+                continue
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise OllamaError(chunk["error"])
+            msg = chunk.get("message") or {}
+            if msg.get("thinking"):
+                emit({"type": "thinking", "text": msg["thinking"]})
+            if msg.get("content"):
+                content += msg["content"]
+                emit({"type": "token", "text": msg["content"]})
+            if msg.get("tool_calls"):
+                tool_calls.extend(msg["tool_calls"])
+            if chunk.get("done"):
+                stats = {k: chunk.get(k) for k in ("eval_count", "eval_duration", "prompt_eval_count")}
+    return content, tool_calls, stats, schemas, continuous

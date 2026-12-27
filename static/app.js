@@ -334,7 +334,7 @@ async function loadModels() {
     if (!res.ok) throw new Error(data.error);
     S.models = data.models;
     $('hostInfo').textContent = 'Ollama: ' + data.host;
-    if (!S.models.length) throw new Error('Ollama è attivo ma non ha modelli installati. Scaricane uno, ad esempio: ollama pull qwen3:4b');
+    if (!S.models.length) throw new Error('Ollama è attivo ma non ha modelli installati. Scaricane uno, ad esempio: ollama pull qwen3:4b, oppure collega un servizio nella sezione Modelli online.');
     banner.hidden = true;
   } catch (e) {
     S.models = [];
@@ -342,7 +342,11 @@ async function loadModels() {
     banner.hidden = false;
   }
   const sel = $('model');
-  sel.innerHTML = S.models.map(m => `<option value="${esc(m.name)}">${esc(m.name)}${m.capabilities && !m.capabilities.includes('tools') ? ' (senza strumenti)' : ''}</option>`).join('');
+  const option = m => `<option value="${esc(m.name)}">${esc(m.online ? m.label + ' · ' + m.params : m.name)}${m.capabilities && !m.capabilities.includes('tools') ? ' (senza strumenti)' : ''}</option>`;
+  const local = S.models.filter(m => !m.online), online = S.models.filter(m => m.online);
+  sel.innerHTML = online.length
+    ? `<optgroup label="Locali (Ollama)">${local.map(option).join('')}</optgroup><optgroup label="Online">${online.map(option).join('')}</optgroup>`
+    : local.map(option).join('');
   if (S.models.some(m => m.name === S.settings.model)) sel.value = S.settings.model;
   S.settings.model = sel.value;
   renderCaps();

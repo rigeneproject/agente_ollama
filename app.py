@@ -10,6 +10,7 @@ from pathlib import Path
 import agent
 import dots
 import plugins
+import providers
 import scheduler
 import skills
 import swarm
@@ -25,6 +26,7 @@ STATIC_FILES = {
     "/pages.js": ("pages.js", "application/javascript; charset=utf-8"),
     "/swarm.js": ("swarm.js", "application/javascript; charset=utf-8"),
     "/dots.js": ("dots.js", "application/javascript; charset=utf-8"),
+    "/models.js": ("models.js", "application/javascript; charset=utf-8"),
 }
 ALLOWED_HOSTS = {f"localhost:{PORT}", f"127.0.0.1:{PORT}"}
 
@@ -80,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
                            "default": t["default"], "risky": t["risky"], "plugin": t.get("plugin")}
                           for n, t in tools.all_tools().items()],
             })
+        if path == "/api/providers":
+            return self._send(200, providers.describe())
         if path == "/api/skills":
             return self._send(200, {"skills": skills.list_skills(), "dir": str(skills.DIR)})
         if path == "/api/plugins":
@@ -116,6 +120,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/skills/delete": lambda p: skills.delete(p.get("slug", "")),
             "/api/plugins/toggle": lambda p: plugins.set_enabled(str(p.get("id", "")), bool(p.get("enabled"))),
             "/api/plugins/reload": lambda p: plugins.reload(),
+            "/api/providers/save": providers.save,
+            "/api/providers/refresh": providers.refresh,
+            "/api/providers/models": providers.set_models,
+            "/api/providers/delete": providers.disconnect,
             "/api/folders": lambda p: tools.add_allowed_dir(p.get("path")),
             "/api/folders/delete": lambda p: tools.remove_allowed_dir(p.get("path")),
             "/api/dots": lambda p: {"dot": dots.save_dot(p)},

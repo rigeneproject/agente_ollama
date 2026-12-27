@@ -12,16 +12,23 @@ Non ha dipendenze da installare: usa solo la libreria standard di Python.
 | **Dot** | Agenti proattivi sempre attivi: si risvegliano da soli a intervalli o quando succede qualcosa, ricordano il lavoro tra un risveglio e l'altro e chiedono approvazione per le azioni che scegli. |
 | **Swarm** | Sciami di più modelli, ciascuno con un ruolo, che collaborano a turno sullo stesso compito. Per ogni membro si attiva o disattiva la modalità agentica. |
 | **Attività pianificate** | Richieste che l'agente esegue da solo a un orario, a intervalli o una volta sola. |
+| **Modelli online** | Collega con una chiave API Anthropic (Claude), OpenAI, Google Gemini, OpenRouter, Mistral, Groq, DeepSeek, xAI o un altro servizio con API compatibile con OpenAI, e scegli quali modelli mostrare. I modelli collegati compaiono nei menu di chat, dot, sciami e attività pianificate accanto a quelli di Ollama. |
 | **Plugin** | File Python nella cartella `plugins/` che aggiungono strumenti all'agente. |
 | **Skills** | Istruzioni riutilizzabili (file Markdown in `skills/`) che l'agente carica quando servono o che richiami con `/nome`. Legge anche il formato [Agent Skills](https://agentskills.io) e installa le skill da un repository GitHub, ad esempio `obsidianmd/obsidian-skills`. |
 
 ## Requisiti
 
 - Python 3.10 o successivo
-- [Ollama](https://ollama.com/download) in esecuzione, con almeno un modello che supporti gli strumenti, ad esempio:
+- [Ollama](https://ollama.com/download) in esecuzione, con almeno un modello che supporti gli strumenti (non serve se usi solo modelli online), ad esempio:
 
 ```
 ollama pull qwen3:4b
+```
+
+- Solo per i modelli Claude di Anthropic: il pacchetto ufficiale `anthropic`
+
+```
+python -m pip install anthropic
 ```
 
 ## Installazione
@@ -85,13 +92,16 @@ Limiti da conoscere:
 - Gli strumenti per i file lavorano nella cartella `workspace/` e in quelle che aggiungi dalle impostazioni.
 - Il tasto **Permessi elevati** della chat consente all'agente di leggere e scrivere file in tutto il computer (escluse le cartelle del programma). Chiede conferma, vale solo per la chat e si disattiva ricaricando la pagina.
 - «Esegui Python» e i plugin eseguono codice sul tuo PC: sono disattivati finché non li attivi tu.
+- Le chiavi API dei modelli online sono salvate in chiaro in `data/config.json`, solo su questo computer: l'interfaccia non le mostra più dopo il salvataggio e gli strumenti per i file non possono leggere quella cartella. Con un modello online, i messaggi e i risultati degli strumenti (file letti compresi) vengono inviati al servizio scelto, che li fattura secondo il proprio listino.
+- Con i modelli Claude più recenti è attivo il ripiego lato server di Anthropic: se i filtri di sicurezza rifiutano una richiesta, l'API la ripete su un altro modello Claude e la chat lo segnala.
 - I tuoi dati (dot, attività, sciami, configurazione, token) stanno in `data/` e non lasciano il computer, salvo ciò che l'agente cerca sul web e i messaggi Telegram se configuri un bot.
 
 ## Struttura
 
 ```
 app.py          server web e API
-agent.py        ciclo dell'agente con Ollama
+agent.py        ciclo dell'agente
+providers.py    modelli online: Anthropic (SDK ufficiale) e API compatibili con OpenAI
 tools.py        strumenti integrati e perimetro delle cartelle
 dots.py         dot: sensori, memoria, approvazioni, Telegram
 swarm.py        sciami di modelli

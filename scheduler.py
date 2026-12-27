@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 
 import agent
+import dots
+import swarm
 
 DATA = Path(__file__).resolve().parent / "data"
 DATA.mkdir(exist_ok=True)
@@ -53,11 +55,21 @@ def _find(task_id):
     return next((t for t in _tasks if t["id"] == task_id), None)
 
 
+def _target_name(task):
+    if task.get("target") == "dot":
+        return (dots.get(task.get("target_id")) or {}).get("name")
+    if task.get("target") == "swarm":
+        return next((s["name"] for s in swarm.list_swarms() if s["id"] == task.get("target_id")), None)
+    return None
+
+
 def list_tasks():
     with _lock:
         out = []
         for t in _tasks:
             item = dict(t)
+            item["target"] = t.get("target") or "agent"
+            item["target_name"] = _target_name(t)
             item["running"] = t["id"] == _running or t["id"] in _forced
             out.append(item)
         return out
@@ -68,9 +80,15 @@ def save_task(data):
     prompt = str(data.get("prompt") or "").strip()
     model = str(data.get("model") or "").strip()
     kind = data.get("kind")
-    if not name or not prompt or not model:
+    # chi esegue: l'agente con un modello, un dot (viene risvegliato con la richiesta) o uno sciame
+    target = data.get("target") if data.get("target") in ("dot", "swarm") else "agent"
+    target_id = str(data.get("target_id") or "") if target != "agent" else ""
+    if not name or not prompt or (target == "agent" and not model):
         raise ValueError("Servono nome, richiesta e modello.")
-    fields = {"name": name[:80], "prompt": prompt, "model": model, "kind": kind,
+    if target != "agent" and not _target_name({"target": target, "target_id": target_id}):
+        raise ValueError("Il dot scelto non esiste più." if target == "dot" else "Lo sciame scelto non esiste più.")
+    fields = {"name": name[:80], "prompt": prompt, "model": model if target == "agent" else "", "kind": kind,
+              "target": target, "target_id": target_id,
               "tools": [str(t) for t in (data.get("tools") or [])][:50],
               "enabled": data.get("enabled") is not False}
     now = _now()
@@ -154,9 +172,15 @@ def _execute(task):
             state["notes"].append(event["text"])
 
     run = {"started": started.isoformat(), "ok": True, "error": None}
+    target = task.get("target") or "agent"
     try:
-        agent.run_agent({"model": task["model"], "tools": task.get("tools") or [],
-                         "messages": [{"role": "user", "content": task["prompt"]}]}, emit)
+        if target == "dot":
+            state["text"] = dots.scheduled(task.get("target_id"), task["prompt"], task["name"])
+        elif target == "swarm":
+            state["text"] = _run_swarm(task, state)
+        else:
+            agent.run_agent({"model": task["model"], "tools": task.get("tools") or [],
+                             "messages": [{"role": "user", "content": task["prompt"]}]}, emit)
     except Exception as exc:
         run["ok"], run["error"] = False, str(exc) or type(exc).__name__
     output = state["text"].strip()
@@ -164,6 +188,29 @@ def _execute(task):
         output += "\n\n" + "\n".join(f"_{n}_" for n in state["notes"])
     run.update(finished=_now().isoformat(), output=output[:20000], tools=state["tools"])
     return run
+
+
+def _run_swarm(task, state):
+    """Esegue lo sciame sulla richiesta e restituisce gli interventi dei membri."""
+    turns = []
+
+    def emit(event):
+        kind = event["type"]
+        if kind == "turn_start":
+            turns.append({"member": event["member"], "text": ""})
+        elif kind == "assistant_start" and turns:
+            turns[-1]["text"] = ""
+        elif kind == "token" and turns:
+            turns[-1]["text"] += event["text"]
+        elif kind == "tool_call":
+            state["tools"].append(event["name"])
+        elif kind == "notice":
+            state["notes"].append(event["text"])
+        elif kind == "swarm_done":
+            state["notes"].append(event["reason"])
+
+    swarm.run({"id": task.get("target_id"), "task": task["prompt"], "tools": task.get("tools") or []}, emit)
+    return "\n\n".join(f"**{t['member']}**\n\n{t['text'].strip() or '(nessun contributo)'}" for t in turns)
 
 
 def _due():

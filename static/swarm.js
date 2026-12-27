@@ -14,12 +14,14 @@ PAGES.swarm = {
 const agenticChip = on => on ? '<span class="chip ok">agentico</span>' : '<span class="chip">solo testo</span>';
 
 async function loadSwarms() {
-  SW.list = (await api('/api/swarms')).swarms;
+  const [swarms, tasks] = await Promise.all([api('/api/swarms'), api('/api/tasks')]);
+  SW.list = swarms.swarms; P.tasks = tasks.tasks;
   if (P.view !== 'swarm') return;
   const installed = new Set(S.models.map(m => m.name));
   $('pageList').innerHTML = SW.list.length ? SW.list.map(s => `<div class="card" data-id="${esc(s.id)}">
       <div class="card-head"><div class="grow"><h3>🐝 ${esc(s.name)}</h3><p>${esc(s.description || 'Nessuna descrizione')} · ${s.members.length} membri · ${s.rounds} ${s.rounds === 1 ? 'giro' : 'giri'}</p></div>
-      <div class="actions"><button type="button" class="btn primary" data-act="open">▶ Apri</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
+      <div class="actions"><button type="button" class="btn primary" data-act="open">▶ Apri</button><button type="button" class="btn" data-act="schedule">⏰ Pianifica</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
+      ${plannedHtml('swarm', s.id)}
       ${s.members.map(m => `<div class="member-row"><div class="turn-head"><strong>${esc(m.name)}</strong><span class="chip">${esc(m.model)}</span>${agenticChip(m.agentic)}${S.models.length && !installed.has(m.model) ? '<span class="chip err">modello non installato</span>' : ''}</div><p>${esc(m.role)}</p></div>`).join('')}
     </div>`).join('') : '<div class="card"><p>Nessuno sciame. Creane uno con «Nuovo sciame».</p></div>';
 }
@@ -172,6 +174,7 @@ $('pageBody').addEventListener('click', async e => {
   const swarm = SW.list.find(s => s.id === btn.closest('.card').dataset.id);
   if (!swarm) return;
   try {
+    if (act === 'schedule') return planFor('swarm', swarm);
     if (act === 'open') { stopSwarmRun(); openRun(swarm); }
     if (act === 'edit') { stopSwarmRun(); SW.run = null; openForm(swarm); }
     if (act === 'delete') {

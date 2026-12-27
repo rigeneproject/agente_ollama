@@ -8,7 +8,7 @@ PAGES.dots = {
   note: 'Un dot è un agente proattivo sempre attivo: si risveglia da solo a intervalli o quando succede qualcosa (un tuo messaggio, un file cambiato, un evento esterno), ricorda il lavoro tra un risveglio e l\'altro, opera in un perimetro ristretto e chiede la tua approvazione per le azioni che scegli. Lavora finché il server dell\'agente è acceso, anche a pagina chiusa.',
 };
 
-const KIND_LABEL = { heartbeat: 'heartbeat', manual: 'risveglio manuale', message: 'messaggio', file: 'file cambiati', webhook: 'evento esterno', approval: 'approvazione' };
+const KIND_LABEL = { scheduled: 'attività pianificata', heartbeat: 'heartbeat', manual: 'risveglio manuale', message: 'messaggio', file: 'file cambiati', webhook: 'evento esterno', approval: 'approvazione' };
 const STATUS_CHIP = { aperto: '<span class="chip ok">aperto</span>', in_attesa: '<span class="chip warn">in attesa</span>', completato: '<span class="chip">completato</span>' };
 
 function heartbeatText(hb) {
@@ -18,15 +18,17 @@ function heartbeatText(hb) {
 }
 
 async function loadDots() {
-  DOT.list = (await api('/api/dots')).dots;
+  const [dots, tasks] = await Promise.all([api('/api/dots'), api('/api/tasks')]);
+  DOT.list = dots.dots; P.tasks = tasks.tasks;
   if (P.view !== 'dots') return;
   $('pageList').innerHTML = DOT.list.length ? DOT.list.map(d => {
     const state = d.running ? `<span class="chip ok">al lavoro: ${esc(KIND_LABEL[d.running_event] || '')}</span>` : d.enabled ? '<span class="chip ok">attivo</span>' : '<span class="chip">in pausa</span>';
     return `<div class="card" data-id="${d.id}">
       <div class="card-head"><div class="grow"><h3>🟢 ${esc(d.name)}</h3><p>${esc(heartbeatText(d.heartbeat))}${d.enabled && d.next_run ? ` (prossimo: ${when(d.next_run)})` : ''} · ${esc(d.model_light)}${d.model_heavy ? ` + ${esc(d.model_heavy)}` : ''}</p></div>
-      <div class="actions">${state}${d.pending ? `<span class="chip warn">${d.pending} da approvare</span>` : ''}<span class="chip">${d.open_tasks} compiti aperti</span></div></div>
+      <div class="actions">${state}${d.full_access ? '<span class="chip warn">🔓 permessi totali</span>' : ''}${d.connectors.length ? `<span class="chip">🔌 ${d.connectors.length} ${d.connectors.length === 1 ? 'connettore' : 'connettori'}</span>` : ''}${d.pending ? `<span class="chip warn">${d.pending} da approvare</span>` : ''}<span class="chip">${d.open_tasks} compiti aperti</span></div></div>
       <div class="prompt">${esc(d.instructions)}</div>
-      <div class="actions" style="margin-top:10px"><button type="button" class="btn primary" data-act="open">Apri</button><button type="button" class="btn" data-act="wake">⚡ Sveglia ora</button><button type="button" class="btn" data-act="toggle">${d.enabled ? 'Pausa' : 'Riattiva'}</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div>
+      ${plannedHtml('dot', d.id)}
+      <div class="actions" style="margin-top:10px"><button type="button" class="btn primary" data-act="open">Apri</button><button type="button" class="btn" data-act="wake">⚡ Sveglia ora</button><button type="button" class="btn" data-act="schedule">⏰ Pianifica</button><button type="button" class="btn${d.full_access ? ' danger' : ''}" data-act="access" aria-pressed="${d.full_access}">${d.full_access ? '🔒 Revoca permessi totali' : '🔓 Permessi totali'}</button><button type="button" class="btn" data-act="toggle">${d.enabled ? 'Pausa' : 'Riattiva'}</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div>
     </div>`;
   }).join('') : '<div class="card"><p>Nessun dot. Creane uno con «Nuovo dot».</p></div>';
   if (DOT.openId) await loadDotDetail();
@@ -140,11 +142,45 @@ async function loadDotDetail() {
 
   const confirm = Object.entries(d.tools).filter(([, v]) => v === 'confirm').map(([n]) => toolLabel(n));
   const auto = Object.entries(d.tools).filter(([, v]) => v === 'auto').map(([n]) => toolLabel(n));
-  $('dotInfo').innerHTML = `<p>Cartella di lavoro: <code>${esc(d.workspace)}</code>${d.dirs_rw.length ? ` · scrittura anche in: ${d.dirs_rw.map(x => `<code>${esc(x)}</code>`).join(', ')}` : ''}${d.dirs_ro.length ? ` · sola lettura: ${d.dirs_ro.map(x => `<code>${esc(x)}</code>`).join(', ')}` : ''}${d.watch_dir ? ` · cartella osservata: <code>${esc(d.watch_dir)}</code>` : ''}</p>
+  const planned = plannedHtml('dot', d.id);
+  $('dotInfo').innerHTML = `<p>${d.full_access ? '🔓 <strong>Permessi totali attivi</strong>: il dot può leggere e scrivere in tutto il computer (tranne le cartelle interne del programma), eseguire Python e usare tutti gli strumenti e i plugin attivi. Gli strumenti impostati su «Chiedi conferma» continuano a chiederla.' : '🔒 Permessi limitati al perimetro qui sotto.'}</p>
+    <p>Connettori: ${d.connectors.length ? d.connectors.map(c => `${esc(CONN_LABEL[c.type])} «${esc(c.name)}» (${esc((CONN_MODES.find(m => m[0] === c.mode) || [])[1] || '').toLowerCase()})`).join(', ') : 'nessuno (si aggiungono da «Modifica»)'}</p>
+    ${planned ? `<h5>Attività pianificate</h5>${planned}` : '<p>Attività pianificate: nessuna (creane una con «⏰ Pianifica»).</p>'}
+    <p>Cartella di lavoro: <code>${esc(d.workspace)}</code>${d.dirs_rw.length ? ` · scrittura anche in: ${d.dirs_rw.map(x => `<code>${esc(x)}</code>`).join(', ')}` : ''}${d.dirs_ro.length ? ` · sola lettura: ${d.dirs_ro.map(x => `<code>${esc(x)}</code>`).join(', ')}` : ''}${d.watch_dir ? ` · cartella osservata: <code>${esc(d.watch_dir)}</code>` : ''}</p>
     <p>Strumenti automatici: ${esc(auto.join(', ') || 'nessuno')} · con approvazione: ${esc(confirm.join(', ') || 'nessuno')}</p>
     <p>Telegram: ${d.telegram_set ? (d.telegram_chat ? 'configurato' : 'token salvato, manca l\'ID della chat: scrivi al bot e ti risponderà con l\'ID da inserire') : 'non configurato'}${data.tg_error ? ` · <span class="form-error">${esc(data.tg_error)}</span>` : ''}</p>
     <p>Evento esterno (da programmi su questo PC): <code>POST ${esc(location.origin)}/api/dots/event</code> con JSON <code>{"id": "${esc(d.id)}", "key": "${esc(d.hook_key)}", "text": "…"}</code></p>`;
 }
+
+
+/* ------------------------------------------------------------ connettori */
+const CONN_MODES = [['read', 'Sola lettura'], ['confirm', 'Modifiche con la mia approvazione'], ['auto', 'Modifiche libere']];
+const CONN_LABEL = { github: 'GitHub', http: 'API HTTP' };
+
+function connBlock(c) {
+  const modes = CONN_MODES.map(([v, l]) => `<option value="${v}"${v === (c.mode || 'read') ? ' selected' : ''}>${l}</option>`).join('');
+  const secretHint = c.secret_set ? 'Valore salvato: lascia vuoto per mantenerlo' : '';
+  const fields = c.type === 'github'
+    ? `<div class="row"><label>Token di accesso personale<input type="password" class="c-secret" autocomplete="off" placeholder="${secretHint || 'github_pat_… oppure ghp_…'}"></label>
+       <label>Repository predefinito (facoltativo)<input type="text" class="c-repo" value="${esc(c.repo || '')}" placeholder="proprietario/nome"></label></div>
+       <p class="note">Crea il token su GitHub in Settings → Developer settings → Personal access tokens, dandogli accesso solo ai repository e ai permessi che servono a questo dot.</p>`
+    : `<div class="row"><label>Indirizzo dell'API<input type="text" class="c-url" value="${esc(c.base_url || '')}" placeholder="https://esempio.com/api"></label>
+       <label>Intestazione di autenticazione<input type="text" class="c-header" value="${esc(c.header || '')}" placeholder="Authorization"></label></div>
+       <label>Valore dell'intestazione (facoltativo)<input type="password" class="c-secret" autocomplete="off" placeholder="${secretHint || 'Es. Bearer abc123…'}"></label>
+       <label>A cosa serve (lo legge il dot per sapere quando usarlo)<input type="text" class="c-note" maxlength="300" value="${esc(c.note || '')}" placeholder="Es. gestionale ordini: GET /orders elenca gli ordini"></label>`;
+  return `<fieldset class="member conn" data-id="${esc(c.id || '')}" data-type="${esc(c.type)}">
+    <div class="row"><label>${esc(CONN_LABEL[c.type])}: nome del collegamento<input type="text" class="c-name" maxlength="30" value="${esc(c.name || '')}" placeholder="${c.type === 'github' ? 'github' : 'es. gestionale'}"></label>
+    <label>Cosa può fare il dot<select class="c-mode">${modes}</select></label></div>
+    ${fields}
+    <div class="buttons"><span class="spacer"></span><button type="button" class="btn danger" data-act="del-conn">Rimuovi connettore</button></div>
+  </fieldset>`;
+}
+
+const readConns = form => [...form.querySelectorAll('.conn')].map(f => {
+  const val = cls => f.querySelector(cls)?.value || '';
+  return { id: f.dataset.id, type: f.dataset.type, name: val('.c-name'), mode: val('.c-mode'), secret: val('.c-secret'),
+    repo: val('.c-repo'), base_url: val('.c-url'), header: val('.c-header'), note: val('.c-note') };
+});
 
 /* ------------------------------------------------------------ modulo */
 function dotForm(d = {}) {
@@ -176,6 +212,10 @@ function dotForm(d = {}) {
       <label>Cartelle in lettura e scrittura<textarea name="dirs_rw" rows="2" style="min-height:0">${esc((d.dirs_rw || []).join('\n'))}</textarea></label>
     </div>
     <label>Cartella da osservare (il dot si risveglia quando i file cambiano; facoltativa)<input type="text" name="watch_dir" value="${esc(d.watch_dir || '')}"></label>
+    <h4>Connettori (facoltativi)</h4>
+    <p class="note">Collegano questo dot a servizi esterni. Token e chiavi restano in un file su questo computer, vengono inviati solo al servizio indicato e non sono mai mostrati di nuovo.</p>
+    <div id="conns">${(d.connectors || []).map(connBlock).join('')}</div>
+    <div class="buttons"><button class="btn" type="button" data-act="add-conn" data-type="github">+ GitHub</button><button class="btn" type="button" data-act="add-conn" data-type="http">+ API HTTP</button></div>
     <h4>Telegram (facoltativo)</h4>
     <p class="note">Per parlare col dot dal telefono crea un bot con @BotFather e incolla qui il token. I messaggi passano dai server di Telegram.</p>
     <div class="row">
@@ -207,6 +247,12 @@ $('pageBody').addEventListener('click', async e => {
   $('pageError').hidden = true;
   try {
     if (act === 'cancel') return;
+    if (act === 'add-conn') {
+      if (btn.dataset.type === 'github' && $('conns').querySelector('[data-type="github"]')) return pageError(new Error('Questo dot ha già un connettore GitHub.'));
+      $('conns').insertAdjacentHTML('beforeend', connBlock({ type: btn.dataset.type }));
+      return $('conns').lastElementChild.querySelector('.c-name').focus();
+    }
+    if (act === 'del-conn') return btn.closest('.conn').remove();
     if (act === 'close-dot') { DOT.openId = null; $('pageForm').innerHTML = ''; return; }
     if (act === 'wake-open') { await api('/api/dots/wake', { id: DOT.openId }); return loadDots(); }
     if (act === 'stop-dot') { await api('/api/dots/stop', { id: DOT.openId }); return loadDotDetail(); }
@@ -223,6 +269,11 @@ $('pageBody').addEventListener('click', async e => {
     if (!dot) return;
     if (act === 'open') return openDot(dot.id);
     if (act === 'edit') { DOT.openId = null; return openForm(dot); }
+    if (act === 'schedule') return planFor('dot', dot);
+    if (act === 'access') {
+      if (!dot.full_access && !confirm(`Dare permessi totali al dot «${dot.name}»?\n\nPotrà leggere e scrivere file in tutto il computer (tranne le cartelle interne del programma), eseguire codice Python e usare tutti gli strumenti e i plugin attivi, anche mentre non sei presente. Gli strumenti che hai impostato su «Chiedi conferma» continueranno a chiederla.\n\nPuoi revocarli in ogni momento con lo stesso tasto.`)) return;
+      await api('/api/dots/access', { id: dot.id, on: !dot.full_access });
+    }
     if (act === 'wake') await api('/api/dots/wake', { id: dot.id });
     if (act === 'toggle') await api('/api/dots/toggle', { id: dot.id, enabled: !dot.enabled });
     if (act === 'delete') {
@@ -255,7 +306,7 @@ $('pageBody').addEventListener('submit', async e => {
       id: form.dataset.id || undefined, name: el.name.value, instructions: el.instructions.value,
       model_light: el.model_light.value, model_heavy: el.model_heavy.value, num_ctx: el.num_ctx.value,
       heartbeat: { kind: el.kind.value, minutes: el.minutes.value, time: el.time.value },
-      tools, dirs_ro: lines(el.dirs_ro.value), dirs_rw: lines(el.dirs_rw.value), watch_dir: el.watch_dir.value,
+      connectors: readConns(form), tools, dirs_ro: lines(el.dirs_ro.value), dirs_rw: lines(el.dirs_rw.value), watch_dir: el.watch_dir.value,
       telegram_token: el.telegram_token.value, telegram_chat: el.telegram_chat.value, enabled: old ? old.enabled : true,
     });
     $('pageForm').innerHTML = '';

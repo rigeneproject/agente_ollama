@@ -232,12 +232,12 @@ def clear_sandbox():
 
 def set_elevated(on):
     """Permessi elevati per il thread corrente: file leggibili e scrivibili in tutto il computer.
-    Li concede l'utente dalla chat, per la singola richiesta; non valgono dentro una sandbox."""
+    Li concede l'utente: dalla chat per la singola richiesta, oppure a un dot con il tasto «Permessi totali»."""
     _sandbox.elevated = bool(on)
 
 
-def _elevated_path(raw, write):
-    target = (raw if raw.is_absolute() else WORKSPACE / raw).resolve()
+def _elevated_path(raw, write, base):
+    target = (raw if raw.is_absolute() else base / raw).resolve()
     if any(target == r or r in target.parents for r in _RESERVED_DIRS):
         raise ValueError("percorso non consentito: è una cartella interna del programma dell'agente.")
     inside_program = target == ROOT or ROOT in target.parents
@@ -256,12 +256,12 @@ def _bases(write):
 def _safe_path(path, write=False):
     bases, check_reserved = _bases(write)
     raw = Path(str(path or ".").strip().strip('"'))
-    if check_reserved and getattr(_sandbox, "elevated", False):
-        return _elevated_path(raw, write)
     target = (raw if raw.is_absolute() else bases[0] / raw).resolve()
     if any(target == base or base in target.parents for base in bases):
         if not check_reserved or not any(target == r or r in target.parents for r in _RESERVED_DIRS):
             return target
+    if getattr(_sandbox, "elevated", False):
+        return _elevated_path(raw, write, bases[0])   # fuori dal perimetro: tutto il computer, tranne il programma
     if write and not check_reserved and any(target == b or b in target.parents for b in _bases(False)[0]):
         raise ValueError("questa cartella è in sola lettura: puoi leggerla ma non scriverci.")
     raise ValueError(

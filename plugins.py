@@ -60,6 +60,41 @@ def _docstring(path):
         return ""
 
 
+def _settings_spec(path):
+    """Impostazioni dichiarate dal plugin (lista SETTINGS), lette senza eseguirne il codice."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "SETTINGS" for t in node.targets):
+                spec = ast.literal_eval(node.value)
+                return [{"key": str(s["key"]), "label": str(s.get("label") or s["key"]), "secret": bool(s.get("secret"))}
+                        for s in spec if isinstance(s, dict) and re.fullmatch(r"[a-z0-9_]{1,40}", str(s.get("key", "")))]
+    except (OSError, SyntaxError, ValueError, KeyError, TypeError):
+        pass
+    return []
+
+
+def setting(pid, key):
+    """Valore di un'impostazione del plugin (stringa vuota se non compilata)."""
+    return str((_read_config().get("plugin_settings") or {}).get(pid, {}).get(key) or "")
+
+
+def save_settings(pid, values):
+    with _lock:
+        files = _files()
+        if pid not in files:
+            raise ValueError("Plugin inesistente.")
+        cfg = _read_config()
+        store = cfg.setdefault("plugin_settings", {}).setdefault(pid, {})
+        for spec in _settings_spec(files[pid]):
+            value = str((values or {}).get(spec["key"]) or "").strip()
+            if value == "-":
+                store.pop(spec["key"], None)
+            elif value or not spec["secret"]:      # un segreto lasciato vuoto resta quello salvato
+                store[spec["key"]] = value[:500]
+        _write_config(cfg)
+
+
 def _load(pid, path, taken):
     spec = importlib.util.spec_from_file_location(f"agent_plugin_{pid}", path)
     module = importlib.util.module_from_spec(spec)
@@ -129,6 +164,9 @@ def describe():
             out.append({
                 "id": pid, "file": path.name, "description": _docstring(path),
                 "enabled": pid in active, "error": info.get("error"),
+                "settings": [dict(s, set=bool(setting(pid, s["key"])),
+                                  value="" if s["secret"] else setting(pid, s["key"]))
+                             for s in _settings_spec(path)],
                 "tools": [{"name": n, "description": t["schema"]["function"]["description"]}
                           for n, t in info.get("tools", {}).items()],
             })

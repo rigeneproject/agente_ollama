@@ -1,7 +1,7 @@
 'use strict';
 /* Sezioni Attività pianificate, Plugin e Skills. Usa gli helper definiti in app.js. */
 
-const P = { view: 'chat', timer: 0, tasks: [], plugins: [], skills: [], dirs: {} };
+const P = { view: 'chat', timer: 0, tasks: [], plugins: [], skills: [], dirs: {}, dots: [], swarms: [], prefill: null };
 
 async function api(path, body) {
   const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -14,7 +14,7 @@ const pageError = e => { const el = $('pageError'); if (el) { el.textContent = e
 
 const PAGES = {
   tasks: { poll: true, title: 'Attività pianificate', add: '+ Nuova attività', load: loadTasks, form: taskForm,
-    note: 'Richieste che l\'agente esegue da solo all\'orario stabilito, con il modello scelto. Vengono eseguite una alla volta e solo mentre il server dell\'agente è acceso.' },
+    note: 'Richieste eseguite in automatico all\'orario stabilito: dall\'agente con il modello scelto, da un dot oppure da uno sciame. Vengono eseguite una alla volta e solo mentre il server dell\'agente è acceso.' },
   plugins: { title: 'Plugin', add: '↻ Ricarica', load: loadPlugins,
     note: 'I plugin aggiungono nuovi strumenti all\'agente. Ogni plugin è un file Python: attivandolo il suo codice viene eseguito sul tuo PC, quindi attiva solo quelli di cui ti fidi.' },
   skills: { title: 'Skills', add: '+ Nuova skill', load: loadSkills, form: skillForm,
@@ -34,7 +34,9 @@ function showView(view) {
   $('pageTitle').textContent = page.title;
   $('pageActions').innerHTML = `<button type="button" class="btn primary" id="pageAdd">${page.add}</button>`;
   $('pageBody').innerHTML = `<p class="note">${esc(page.note)}</p><div class="form-error" id="pageError" hidden role="alert"></div><div id="pageForm"></div><div id="pageList" style="display:contents"></div>`;
-  page.load().catch(pageError);
+  page.load().then(() => {
+    if (view === 'tasks' && P.prefill) { const item = P.prefill; P.prefill = null; openForm(item); }
+  }).catch(pageError);
   if (page.poll) P.timer = setInterval(() => page.load().catch(() => {}), 4000);
 }
 
@@ -45,8 +47,28 @@ function scheduleText(t) {
   return `una volta, ${when(t.at)}`;
 }
 
+/* chi esegue un'attività: l'agente con un modello, un dot oppure uno sciame */
+function targetText(t) {
+  if (t.target === 'dot') return `🟢 dot «${t.target_name || 'eliminato'}»`;
+  if (t.target === 'swarm') return `🐝 sciame «${t.target_name || 'eliminato'}»`;
+  return t.model;
+}
+
+/* apre il modulo di una nuova attività già indirizzata a un dot o a uno sciame */
+function planFor(target, item) {
+  P.prefill = { target, target_id: item.id, name: `${item.name}: attività pianificata` };
+  showView('tasks');
+}
+
+/* righe «attività pianificate» da mostrare nelle sezioni Dot e Swarm */
+function plannedHtml(target, id) {
+  const rows = P.tasks.filter(t => t.target === target && t.target_id === id);
+  return rows.map(t => `<p>⏰ <strong>${esc(t.name)}</strong> — ${esc(scheduleText(t))}${t.enabled ? ` · prossima: ${when(t.next_run)}` : ' · in pausa'}</p>`).join('');
+}
+
 async function loadTasks() {
-  P.tasks = (await api('/api/tasks')).tasks;
+  const [tasks, dots, swarms] = await Promise.all([api('/api/tasks'), api('/api/dots'), api('/api/swarms')]);
+  P.tasks = tasks.tasks; P.dots = dots.dots; P.swarms = swarms.swarms;
   if (P.view !== 'tasks') return;
   $('pageList').innerHTML = P.tasks.length ? P.tasks.map(t => {
     const state = t.running ? '<span class="chip ok">in esecuzione…</span>' : t.enabled ? '<span class="chip ok">attiva</span>' : '<span class="chip">in pausa</span>';
@@ -55,7 +77,7 @@ async function loadTasks() {
       return `<details class="step" data-key="${key}"${S.open.has(key) || (k === 0 && S.open.has('task:' + t.id + ':latest')) ? ' open' : ''}><summary><span class="name">${when(r.started)}</span><span class="preview">${esc((r.tools || []).map(toolLabel).join(', '))}</span><span class="state">${r.ok ? 'completata' : 'errore'}</span></summary><div class="body run-out">${r.error ? `<div class="form-error">${esc(r.error)}</div>` : ''}<div class="md">${md(r.output || (r.error ? '' : '(nessuna risposta)'))}</div></div></details>`;
     }).join('');
     return `<div class="card" data-id="${t.id}">
-      <div class="card-head"><div class="grow"><h3>${esc(t.name)}</h3><p>${esc(scheduleText(t))} · ${esc(t.model)} · prossima esecuzione: ${t.enabled ? when(t.next_run) : '—'}</p></div>
+      <div class="card-head"><div class="grow"><h3>${esc(t.name)}</h3><p>${esc(scheduleText(t))} · ${esc(targetText(t))} · prossima esecuzione: ${t.enabled ? when(t.next_run) : '—'}</p></div>
       <div class="actions">${state}<button type="button" class="btn" data-act="run"${t.running ? ' disabled' : ''}>▶ Esegui ora</button><button type="button" class="btn" data-act="toggle">${t.enabled ? 'Pausa' : 'Riattiva'}</button><button type="button" class="btn" data-act="edit">Modifica</button><button type="button" class="btn danger" data-act="delete">Elimina</button></div></div>
       <div class="prompt">${esc(t.prompt)}</div>
       ${runs ? `<div class="runs"><p>Ultime esecuzioni</p>${runs}</div>` : '<p>Non ancora eseguita.</p>'}</div>`;
@@ -65,19 +87,28 @@ async function loadTasks() {
 function taskForm(t = {}) {
   const kind = t.kind || 'daily';
   const models = S.models.map(m => `<option${m.name === (t.model || $('model').value) ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
+  const target = t.target || 'agent';
+  const pick = (list, on) => list.map(x => `<option value="${esc(x.id)}"${on && x.id === t.target_id ? ' selected' : ''}>${esc(x.name)}</option>`).join('');
   const local = new Date(Date.now() + 3600e3 - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
   return `<form class="card form" id="itemForm" data-id="${t.id || ''}">
     <h3>${t.id ? 'Modifica attività' : 'Nuova attività'}</h3>
     <label>Nome<input type="text" name="name" required maxlength="80" value="${esc(t.name || '')}"></label>
-    <label>Richiesta per l'agente<textarea name="prompt" required placeholder="Es. Cerca sul web le notizie di oggi sull'intelligenza artificiale e salva un riassunto in notizie.md">${esc(t.prompt || '')}</textarea></label>
     <div class="row">
-      <label>Modello<select name="model">${models}</select></label>
+      <label>Chi la esegue<select name="target"><option value="agent"${target === 'agent' ? ' selected' : ''}>L'agente, con un modello</option><option value="dot"${target === 'dot' ? ' selected' : ''}${P.dots.length ? '' : ' disabled'}>Un dot</option><option value="swarm"${target === 'swarm' ? ' selected' : ''}${P.swarms.length ? '' : ' disabled'}>Uno sciame</option></select></label>
+      <label data-target="agent">Modello<select name="model">${models}</select></label>
+      <label data-target="dot">Dot<select name="target_dot">${pick(P.dots, target === 'dot')}</select></label>
+      <label data-target="swarm">Sciame<select name="target_swarm">${pick(P.swarms, target === 'swarm')}</select></label>
+    </div>
+    <label>Richiesta<textarea name="prompt" required placeholder="Es. Cerca sul web le notizie di oggi sull'intelligenza artificiale e salva un riassunto in notizie.md">${esc(t.prompt || '')}</textarea></label>
+    <div class="row">
       <label>Quando<select name="kind"><option value="daily"${kind === 'daily' ? ' selected' : ''}>Ogni giorno a un orario</option><option value="interval"${kind === 'interval' ? ' selected' : ''}>A intervalli regolari</option><option value="once"${kind === 'once' ? ' selected' : ''}>Una volta sola</option></select></label>
       <label data-kind="daily">Orario<input type="time" name="time" value="${esc(t.time || '08:00')}"></label>
       <label data-kind="interval">Ogni quanti minuti<input type="number" name="minutes" min="1" max="43200" value="${t.minutes || 60}"></label>
       <label data-kind="once">Data e ora<input type="datetime-local" name="at" value="${esc((t.at || local).slice(0, 16))}"></label>
     </div>
-    <p class="note">Userà gli strumenti attivi ora nelle impostazioni della chat (${enabledTools().length}): ${esc(enabledTools().map(toolLabel).join(', ') || 'nessuno')}.</p>
+    <p class="note" data-target="agent">Userà gli strumenti attivi ora nelle impostazioni della chat (${enabledTools().length}): ${esc(enabledTools().map(toolLabel).join(', ') || 'nessuno')}.</p>
+    <p class="note" data-target="dot">All'orario stabilito il dot viene risvegliato con questa richiesta e la esegue con i propri strumenti, la propria memoria e il proprio perimetro; l'esito compare nella sua chat. Se il dot è in pausa l'attività non parte.</p>
+    <p class="note" data-target="swarm">All'orario stabilito lo sciame lavora sulla richiesta e il risultato resta qui, tra le esecuzioni dell'attività. I membri agentici useranno gli strumenti attivi ora nelle impostazioni della chat (${enabledTools().length}).</p>
     <div class="buttons"><button class="btn primary" type="submit">Salva</button><button class="btn" type="button" data-act="cancel">Annulla</button></div>
   </form>`;
 }
@@ -85,6 +116,8 @@ function taskForm(t = {}) {
 function syncKind() {
   const form = $('itemForm'), kind = form?.elements.kind?.value;
   if (kind) form.querySelectorAll('[data-kind]').forEach(l => { l.hidden = l.dataset.kind !== kind; });
+  const target = form?.elements.target?.value;
+  if (target) form.querySelectorAll('[data-target]').forEach(l => { l.hidden = l.dataset.target !== target; });
 }
 
 /* ------------------------------------------------------------ plugin */
@@ -96,7 +129,8 @@ async function loadPlugins() {
       <div class="card-head"><div class="grow"><h3>${esc(p.id)}</h3><p>${esc(p.description || 'Nessuna descrizione')} · <code>${esc(p.file)}</code></p></div>
       <div class="actions">${p.error ? '<span class="chip err">errore</span>' : ''}<label class="switch"><input type="checkbox" data-act="toggle"${p.enabled ? ' checked' : ''}> Attivo</label></div></div>
       ${p.error ? `<p class="form-error">${esc(p.error)}</p>` : ''}
-      ${p.tools.map(t => `<p>🔧 <code>${esc(t.name)}</code> — ${esc(t.description)}</p>`).join('')}</div>`).join('')
+      ${p.tools.map(t => `<p>🔧 <code>${esc(t.name)}</code> — ${esc(t.description)}</p>`).join('')}
+      ${(p.settings || []).length ? `<form class="form plug-settings" data-plugin="${esc(p.id)}"><h4>Impostazioni</h4>${p.settings.map(s => `<label>${esc(s.label)}<input type="${s.secret ? 'password' : 'text'}" name="${esc(s.key)}" autocomplete="off" value="${esc(s.value || '')}" placeholder="${s.secret ? (s.set ? 'Valore salvato: lascia vuoto per mantenerlo, scrivi - per rimuoverlo' : 'Non impostato') : ''}"></label>`).join('')}<div class="buttons"><button class="btn primary" type="submit">Salva impostazioni</button>${P.plugSaved === p.id ? '<span class="note" role="status">Impostazioni salvate.</span>' : ''}</div><p class="note">I valori restano in un file su questo computer e non vengono mostrati di nuovo.</p></form>` : ''}</div>`).join('')
     : '<div class="card"><p>Nessun plugin trovato.</p></div>')
     + `<div class="card"><h3>Aggiungere un plugin</h3><p>Copia un file <code>.py</code> nella cartella <code>${esc(data.dir)}</code>, premi «Ricarica» e attivalo. Il file deve definire una lista <code>TOOLS</code> con nome, descrizione, parametri e funzione di ogni strumento: usa <code>sistema.py</code> come modello. Dopo aver modificato un plugin attivo, premi «Ricarica».</p></div>`;
 }
@@ -150,7 +184,7 @@ $('pageActions').addEventListener('click', async e => {
 
 $('pageBody').addEventListener('change', async e => {
   if (PAGES[P.view].own) return;
-  if (e.target.name === 'kind') return syncKind();
+  if (e.target.name === 'kind' || e.target.name === 'target') return syncKind();
   if (e.target.dataset.act !== 'toggle') return;
   const id = e.target.closest('.card').dataset.id;
   $('pageError').hidden = true;
@@ -201,10 +235,15 @@ $('pageBody').addEventListener('submit', async e => {
     } catch (err) { pageError(err); }
     return loadSkills().catch(pageError);
   }
+  if (form.classList.contains('plug-settings')) {
+    try { await api('/api/plugins/settings', { id: form.dataset.plugin, values: data }); P.plugSaved = form.dataset.plugin; } catch (err) { pageError(err); }
+    return loadPlugins().catch(pageError);
+  }
   try {
     if (P.view === 'tasks') {
       const old = P.tasks.find(t => t.id === form.dataset.id);
-      await api('/api/tasks', { ...data, id: form.dataset.id || undefined, tools: enabledTools(), enabled: old ? old.enabled : true });
+      const target_id = data.target === 'dot' ? data.target_dot : data.target === 'swarm' ? data.target_swarm : '';
+      await api('/api/tasks', { ...data, target_id, id: form.dataset.id || undefined, tools: enabledTools(), enabled: old ? old.enabled : true });
     } else {
       const old = P.skills.find(s => s.slug === form.dataset.id);
       await api('/api/skills', { ...data, slug: form.dataset.id || undefined, enabled: old ? old.enabled : true });

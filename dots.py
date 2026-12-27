@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 
 import agent
+import connectors
 import tools
 
 DIR = Path(__file__).resolve().parent / "data" / "dots"
@@ -37,6 +38,7 @@ RECENT = 8            # risvegli recenti mostrati per intero al modello
 COMPACT_AFTER = 24    # oltre questa soglia il diario più vecchio viene riassunto
 STATUSES = ("aperto", "in_attesa", "completato")
 ROUTINE = ("heartbeat", "file", "webhook", "manual")
+DIRECT = ("message", "scheduled")   # richieste dirette dell'utente: usano il modello grande, l'esito va in chat
 
 _lock = threading.RLock()
 _events = queue.Queue()
@@ -146,6 +148,8 @@ def _public(dot):
     state = _state(dot["id"])
     view = {k: v for k, v in dot.items() if k != "telegram_token"}
     view.update(
+        connectors=connectors.public(dot.get("connectors")),
+        full_access=bool(dot.get("full_access")),
         telegram_set=bool(dot.get("telegram_token")),
         running=_running["id"] == dot["id"],
         running_event=_running["event"] if _running["id"] == dot["id"] else "",
@@ -238,6 +242,8 @@ def save_dot(data):
             num_ctx = max(2048, min(131072, int(data.get("num_ctx") or 8192)))
         except (TypeError, ValueError):
             num_ctx = 8192
+        if "connectors" in data:
+            dot["connectors"] = connectors.clean(data.get("connectors"), dot.get("connectors"))
         dot.update(name=name, instructions=instructions, model_light=model_light,
                    model_heavy=str(data.get("model_heavy") or "").strip(), heartbeat=heartbeat,
                    tools=policy, dirs_ro=dirs_ro, dirs_rw=dirs_rw, watch_dir=watch,
@@ -259,6 +265,28 @@ def set_enabled(dot_id, on):
         dot["enabled"] = bool(on)
         _write_json(_path(dot_id, "dot.json"), dot)
         _schedule(dot)
+
+
+def set_access(dot_id, on):
+    """Permessi totali: file in tutto il computer, Python e tutti gli strumenti, senza perimetro."""
+    with _lock:
+        dot = get(dot_id)
+        if not dot:
+            raise ValueError("Dot inesistente.")
+        dot["full_access"] = bool(on)
+        _write_json(_path(dot_id, "dot.json"), dot)
+
+
+def scheduled(dot_id, text, name=""):
+    """Attività pianificata: consegna la richiesta al dot, che la esegue appena è libero."""
+    dot = get(dot_id)
+    if not dot:
+        raise ValueError("Il dot a cui era destinata l'attività non esiste più.")
+    if not dot.get("enabled"):
+        raise ValueError(f"Il dot «{dot['name']}» è in pausa: l'attività non è stata eseguita.")
+    _enqueue(dot_id, {"kind": "scheduled", "text": str(text)[:8000], "task": str(name)[:80]})
+    return (f"Richiesta consegnata al dot «{dot['name']}», che la esegue appena è libero: "
+            "l'esito compare nella sua chat e nel suo diario.")
 
 
 def delete_dot(dot_id):
@@ -646,7 +674,8 @@ def _request_approval(dot, name, args):
 
     approval_id, created = _update_state(dot["id"], change)
     if created:
-        label = tools.all_tools().get(name, {}).get("label", name)
+        known = {**tools.all_tools(), **connectors.tools_for(dot.get("connectors"))}
+        label = known.get(name, {}).get("label", name)
         shown = json.dumps(args, ensure_ascii=False)
         _send_user(dot, f"Richiesta di approvazione #{approval_id}: vorrei usare «{label}» con {shown[:700]}. "
                         f"Approva o rifiuta dall'interfaccia, oppure rispondi «sì {approval_id}» / «no {approval_id}».", kind="approval")
@@ -656,6 +685,15 @@ def _request_approval(dot, name, args):
 
 
 # ---------------------------------------------------------------- ciclo del dot
+
+def _policy(dot):
+    """Strumenti del dot e relativa politica; con i permessi totali sono tutti attivi."""
+    policy = dict(dot.get("tools", {}))
+    if dot.get("full_access"):
+        for name in tools.all_tools():
+            policy.setdefault(name, "auto")
+    return policy
+
 
 def _perimeter(dot):
     workspace = _path(dot["id"], "workspace")
@@ -668,7 +706,7 @@ def _perimeter(dot):
 
 
 def _system(dot, rw, ro, allow_escalate, kind=""):
-    confirm = [n for n, v in dot.get("tools", {}).items() if v == "confirm"]
+    confirm = [n for n, v in _policy(dot).items() if v == "confirm"]
     text = (
         f"Sei «{dot['name']}», un dot: un agente AI proattivo e sempre attivo che lavora in autonomia per l'utente "
         "sul suo computer, anche quando lui non è presente. Vieni risvegliato da eventi (heartbeat periodico, messaggi "
@@ -683,11 +721,23 @@ def _system(dot, rw, ro, allow_escalate, kind=""):
         "memory_read per aprire una nota per intero.\n"
         f"- File: la tua cartella di lavoro è {rw[0]} (i percorsi relativi partono da lì)."
     )
-    if len(rw) > 1:
-        text += " Puoi anche leggere e scrivere in: " + ", ".join(str(p) for p in rw[1:]) + "."
-    if ro:
-        text += " Puoi solo leggere in: " + ", ".join(str(p) for p in ro) + "."
-    text += " Non hai accesso ad altre cartelle.\n"
+    if dot.get("full_access"):
+        text += (" L'utente ti ha concesso permessi totali: con un percorso completo puoi leggere e scrivere in "
+                 "qualunque cartella del computer (tranne le cartelle interne del programma dell'agente) e puoi "
+                 "eseguire codice Python. Usa questa libertà con attenzione: non cancellare né sovrascrivere "
+                 "file dell'utente se la missione non lo richiede.\n")
+    else:
+        if len(rw) > 1:
+            text += " Puoi anche leggere e scrivere in: " + ", ".join(str(p) for p in rw[1:]) + "."
+        if ro:
+            text += " Puoi solo leggere in: " + ", ".join(str(p) for p in ro) + "."
+        text += " Non hai accesso ad altre cartelle.\n"
+    conns = dot.get("connectors") or []
+    if conns:
+        text += ("- Servizi collegati: " + ", ".join(
+            f"{connectors.TYPES[c['type']]['label']} «{c['name']}»"
+            + {"read": " (sola lettura)", "confirm": " (le modifiche chiedono l'approvazione dell'utente)", "auto": ""}[c["mode"]]
+            for c in conns) + ". Usa i relativi strumenti quando servono alla missione.\n")
     if confirm:
         text += ("- Questi strumenti richiedono l'approvazione dell'utente a ogni uso: " + ", ".join(confirm) + ". "
                  "Se uno strumento risponde che l'azione è sospesa, non riprovare: metti il compito in_attesa e concludi.\n")
@@ -753,7 +803,9 @@ def _run(dot, model, event, event_text, allow_escalate):
     rw, ro = _perimeter(dot)
     flags = {"escalate": None}
     extra = _dot_tools(dot, flags, allow_escalate)
-    policy = dot.get("tools", {})
+    linked = connectors.tools_for(dot.get("connectors"))
+    extra.update(linked)
+    policy = _policy(dot)
     out = {"text": "", "all": "", "tools": [], "notes": []}
     _live.update(model=model, text="", thinking=False)
 
@@ -783,7 +835,8 @@ def _run(dot, model, event, event_text, allow_escalate):
             out["notes"].append(ev["text"])
 
     def gate(name, args):
-        return _request_approval(dot, name, args) if policy.get(name) == "confirm" else None
+        ask = policy.get(name) == "confirm" or (name in linked and linked[name]["confirm"](args))
+        return _request_approval(dot, name, args) if ask else None
 
     tools.set_sandbox(rw, ro)
     try:
@@ -791,6 +844,7 @@ def _run(dot, model, event, event_text, allow_escalate):
             "model": model, "system": _system(dot, rw, ro, allow_escalate, event["kind"]), "no_files_note": True,
             "messages": [{"role": "user", "content": _state_block(dot, event_text, event.get("chat_upto"))}],
             "tools": list(policy) + list(extra), "num_ctx": dot.get("num_ctx", 8192),
+            "elevated": bool(dot.get("full_access")),
         }, emit, extra_tools=extra, gate=gate)
     finally:
         tools.clear_sandbox()
@@ -808,6 +862,9 @@ def _event_text(dot, event):
                 + (" (arrivati da Telegram)" if event.get("via") == "telegram" else "") + ":\n" + event["text"])
     if kind == "webhook":
         return f"Evento esterno ricevuto da un altro programma:\n{event['text']}"
+    if kind == "scheduled":
+        return (f"Attività pianificata dall'utente{' «' + event['task'] + '»' if event.get('task') else ''}: "
+                f"esegui ora questa richiesta e riferisci l'esito.\n{event['text']}")
     if kind == "file":
         return "Sono cambiati dei file nella cartella osservata " + dot.get("watch_dir", "") + ":\n" + event["text"]
     if kind == "approval":
@@ -820,9 +877,12 @@ def _event_text(dot, event):
             return f"L'utente ha RIFIUTATO la richiesta {shown}. Non eseguire quell'azione; aggiorna il compito di conseguenza."
         rw, ro = _perimeter(dot)
         tools.set_sandbox(rw, ro)
+        tools.set_elevated(bool(dot.get("full_access")))
         try:
-            result = tools.execute(item["tool"], item["args"])
+            result = tools.execute(item["tool"], item["args"],
+                                   {**tools.all_tools(), **connectors.tools_for(dot.get("connectors"))})
         finally:
+            tools.set_elevated(False)
             tools.clear_sandbox()
         _update_state(dot["id"], lambda s: [a.update(result=result[:2000]) for a in s["approvals"] if a["id"] == item["id"]])
         return f"L'utente ha APPROVATO la richiesta {shown}. L'azione è stata eseguita con questo risultato:\n{result[:4000]}\n\nProsegui il lavoro."
@@ -860,7 +920,7 @@ def _cycle(dot, event):
     kind = event["kind"]
     heavy = dot.get("model_heavy") or ""
     # routing: modello leggero per la routine; modello grande per le richieste dirette dell'utente
-    model = heavy if (kind == "message" and heavy) else dot["model_light"]
+    model = heavy if (kind in DIRECT and heavy) else dot["model_light"]
     started = time.time()
     _stop.discard(dot["id"])
     _live.clear()
@@ -897,7 +957,7 @@ def _cycle(dot, event):
         return  # eliminato durante il risveglio
     _append_jsonl(_path(dot["id"], "log.jsonl"), entry)
     _daily(dot["id"], entry)
-    if kind in ("message", "approval", "manual") or entry.get("stopped"):
+    if kind in ("message", "approval", "manual", "scheduled") or entry.get("stopped"):
         meta = {"model": entry["model"], "tools": entry["tools"], "secs": round(time.time() - started)}
         if entry.get("stopped"):
             _send_user(dot, (entry["output"] if kind == "message" else "") or "Lavoro interrotto su tua richiesta.", kind="stopped", **meta)
@@ -977,7 +1037,7 @@ def _worker():
         with _lock:
             _queued.discard((dot_id, event["kind"]))
         dot = get(dot_id)
-        if not dot or (not dot.get("enabled") and event["kind"] in ("heartbeat", "file", "webhook")):
+        if not dot or (not dot.get("enabled") and event["kind"] in ("heartbeat", "file", "webhook", "scheduled")):
             continue
         _running.update(id=dot_id, event=event["kind"])
         try:

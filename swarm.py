@@ -1,5 +1,6 @@
-"""Swarm: uno sciame di modelli Ollama, ciascuno con un ruolo, che collaborano
-a turno su un compito leggendo i contributi degli altri. Ogni membro può essere
+"""Swarm: uno sciame di modelli, ciascuno con un ruolo, che collaborano a turno
+su un compito leggendo i contributi degli altri; la conversazione con l'utente
+può proseguire con altri messaggi. Ogni membro può essere
 «agentico» (usa gli strumenti) oppure limitarsi al testo."""
 
 import json
@@ -9,11 +10,14 @@ import uuid
 from pathlib import Path
 
 import agent
+import connectors
 
 DATA = Path(__file__).resolve().parent / "data"
 DATA.mkdir(exist_ok=True)
 FILE = DATA / "swarms.json"
 DONE_MARK = "[COMPLETATO]"
+HISTORY_ITEM = 6000      # caratteri conservati per ogni intervento degli scambi precedenti
+HISTORY_TOTAL = 48000    # caratteri complessivi degli scambi precedenti
 _lock = threading.RLock()
 
 
@@ -53,9 +57,14 @@ def _load():
         return swarms
 
 
+def _public(swarm):
+    return dict(swarm, connectors=connectors.public(swarm.get("connectors")))
+
+
 def list_swarms():
+    """Gli sciami per l'interfaccia: i segreti dei connettori non escono mai da qui."""
     with _lock:
-        return _load()
+        return [_public(s) for s in _load()]
 
 
 def save_swarm(data):
@@ -87,10 +96,16 @@ def save_swarm(data):
         if current is None:
             current = {"id": uuid.uuid4().hex[:10]}
             swarms.append(current)
+        if "connectors" in data:
+            conns = connectors.clean(data.get("connectors"), current.get("connectors"))
+            for conn in conns:      # negli sciami non c'è una coda di approvazioni
+                if conn["mode"] == "confirm":
+                    conn["mode"] = "read"
+            current["connectors"] = conns
         current.update(name=name[:80], description=" ".join(str(data.get("description") or "").split())[:300],
                        rounds=rounds, members=members)
         FILE.write_text(json.dumps(swarms, ensure_ascii=False, indent=2), encoding="utf-8")
-    return current
+    return _public(current)
 
 
 def delete_swarm(swarm_id):
@@ -99,7 +114,7 @@ def delete_swarm(swarm_id):
         FILE.write_text(json.dumps(swarms, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _system(swarm, index, round_no, is_last):
+def _system(swarm, index, round_no, is_last, follow_up=False):
     me = swarm["members"][index]
     others = "\n".join(f"- {m['name']}: {m['role']}" for i, m in enumerate(swarm["members"]) if i != index)
     text = (
@@ -116,8 +131,16 @@ def _system(swarm, index, round_no, is_last):
     )
     if me["agentic"]:
         text += "- Hai a disposizione degli strumenti: usali quando servono al tuo ruolo, poi riferisci i risultati.\n"
+        conns = swarm.get("connectors") or []
+        if conns:
+            text += ("- Servizi collegati: " + ", ".join(
+                f"{connectors.TYPES[c['type']]['label']} «{c['name']}»" + (" (sola lettura)" if c["mode"] == "read" else "")
+                for c in conns) + ". Usa i relativi strumenti quando servono al compito.\n")
     else:
         text += "- Non hai strumenti: lavora solo sul testo della conversazione, senza fingere di aver cercato o salvato qualcosa.\n"
+    if follow_up:
+        text += ("- La conversazione con l'utente è già in corso: tieni conto di quanto fatto finora e rispondi "
+                 "al suo ultimo messaggio, senza ricominciare da capo.\n")
     if is_last:
         text += "- Questo è l'ultimo intervento dello sciame: consegna il risultato finale completo, pronto per l'utente.\n"
     else:
@@ -125,33 +148,70 @@ def _system(swarm, index, round_no, is_last):
     return text
 
 
-def _messages(task, transcript, index, members):
-    """La conversazione vista dal membro: i propri interventi come assistant, il resto come user."""
-    out = [{"role": "user", "content": f"COMPITO ASSEGNATO DALL'UTENTE:\n{task}"}]
-    for author, text in transcript:
+def _messages(entries, index, members):
+    """La conversazione vista dal membro: i propri interventi come assistant, il resto come user.
+    Ogni voce è (autore, testo); l'autore è None per l'utente, l'indice del membro oppure un nome."""
+    out, first = [], True
+    for author, text in entries:
         if author == index:
             out.append({"role": "assistant", "content": text})
+            continue
+        if author is None:
+            line = ("COMPITO ASSEGNATO DALL'UTENTE:\n" if first else "NUOVO MESSAGGIO DELL'UTENTE:\n") + text
+            first = False
         else:
-            line = f"[{members[author]['name']}]: {text}"
-            if out[-1]["role"] == "user":
-                out[-1]["content"] += "\n\n" + line
-            else:
-                out.append({"role": "user", "content": line})
+            line = f"[{members[author]['name'] if isinstance(author, int) else author}]: {text}"
+        if out and out[-1]["role"] == "user":
+            out[-1]["content"] += "\n\n" + line
+        else:
+            out.append({"role": "user", "content": line})
     if out[-1]["role"] == "assistant":
         out.append({"role": "user", "content": "Tocca di nuovo a te: prosegui il lavoro secondo il tuo ruolo."})
     return out
 
 
+def _history(raw, members):
+    """Gli scambi precedenti inviati dall'interfaccia, ridotti alla parte più recente."""
+    by_name = {m["name"].lower(): i for i, m in enumerate(members)}
+    entries = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        if len(text) > HISTORY_ITEM:
+            text = text[:HISTORY_ITEM] + " [...]"
+        if item.get("role") == "user":
+            entries.append((None, text))
+        else:
+            name = " ".join(str(item.get("name") or "").split())[:40] or "Membro"
+            entries.append((by_name.get(name.lower(), name), text))
+    total = 0
+    for start in range(len(entries) - 1, -1, -1):
+        total += len(entries[start][1])
+        if total > HISTORY_TOTAL:
+            entries = entries[start + 1:]
+            break
+    while entries and entries[0][0] is not None:    # si riparte sempre da un messaggio dell'utente
+        entries.pop(0)
+    return entries
+
+
 def run(payload, emit):
-    swarm = next((s for s in list_swarms() if s["id"] == payload.get("id")), None)
+    with _lock:
+        swarm = next((s for s in _load() if s["id"] == payload.get("id")), None)
     if not swarm:
         raise ValueError("Sciame inesistente.")
     task = str(payload.get("task") or "").strip()
     if not task:
         raise ValueError("Scrivi il compito da affidare allo sciame.")
     members, rounds = swarm["members"], swarm["rounds"]
-    tool_names = payload.get("tools") or []
-    transcript, spoken, reason = [], set(), "Giri completati."
+    linked = connectors.tools_for(swarm.get("connectors"))
+    tool_names = list(payload.get("tools") or []) + list(linked)
+    history = _history(payload.get("history"), members)
+    transcript = history + [(None, task)]
+    spoken, reason = set(), "Giri completati."
 
     for round_no in range(1, rounds + 1):
         stop = False
@@ -174,13 +234,13 @@ def run(payload, emit):
 
             agent.run_agent({
                 "model": member["model"],
-                "system": _system(swarm, index, round_no, is_last),
-                "messages": _messages(task, transcript, index, members),
+                "system": _system(swarm, index, round_no, is_last, bool(history)),
+                "messages": _messages(transcript, index, members),
                 "tools": tool_names if member["agentic"] else [],
                 "tools_ok": member["agentic"],
                 "temperature": payload.get("temperature"),
                 "num_ctx": payload.get("num_ctx"),
-            }, relay)
+            }, relay, extra_tools=linked if member["agentic"] else None)
 
             text = (state["last"] or state["all"]).strip()
             wants_stop = DONE_MARK in text

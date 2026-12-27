@@ -1,4 +1,4 @@
-"""Connettori: collegamenti a servizi esterni che si aggiungono a mano a ogni dot.
+"""Connettori: collegamenti a servizi esterni che si aggiungono a mano a ogni dot o sciame.
 
 Tipi disponibili:
 - github: repository, file, issue e pull request tramite un token personale;
@@ -67,9 +67,9 @@ def clean(items, current=()):
             conn.update(base_url=url, header=header or ("Authorization" if conn["secret"] else ""))
         out.append(conn)
     if len(out) > 12:
-        raise ValueError("Troppi connettori: al massimo 12 per dot.")
+        raise ValueError("Troppi connettori: al massimo 12.")
     if sum(1 for c in out if c["type"] == "github") > 1:
-        raise ValueError("Un dot può avere un solo connettore GitHub.")
+        raise ValueError("È ammesso un solo connettore GitHub.")
     return out
 
 

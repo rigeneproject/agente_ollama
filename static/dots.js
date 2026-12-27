@@ -157,20 +157,21 @@ async function loadDotDetail() {
 const CONN_MODES = [['read', 'Sola lettura'], ['confirm', 'Modifiche con la mia approvazione'], ['auto', 'Modifiche libere']];
 const CONN_LABEL = { github: 'GitHub', http: 'API HTTP' };
 
-function connBlock(c) {
-  const modes = CONN_MODES.map(([v, l]) => `<option value="${v}"${v === (c.mode || 'read') ? ' selected' : ''}>${l}</option>`).join('');
+function connBlock(c, forSwarm) {
+  const who = forSwarm === true ? 'lo sciame' : 'il dot';
+  const modes = CONN_MODES.filter(m => forSwarm !== true || m[0] !== 'confirm').map(([v, l]) => `<option value="${v}"${v === (c.mode || 'read') ? ' selected' : ''}>${l}</option>`).join('');
   const secretHint = c.secret_set ? 'Valore salvato: lascia vuoto per mantenerlo' : '';
   const fields = c.type === 'github'
     ? `<div class="row"><label>Token di accesso personale<input type="password" class="c-secret" autocomplete="off" placeholder="${secretHint || 'github_pat_… oppure ghp_…'}"></label>
        <label>Repository predefinito (facoltativo)<input type="text" class="c-repo" value="${esc(c.repo || '')}" placeholder="proprietario/nome"></label></div>
-       <p class="note">Crea il token su GitHub in Settings → Developer settings → Personal access tokens, dandogli accesso solo ai repository e ai permessi che servono a questo dot.</p>`
+       <p class="note">Crea il token su GitHub in Settings → Developer settings → Personal access tokens, dandogli accesso solo ai repository e ai permessi che servono.</p>`
     : `<div class="row"><label>Indirizzo dell'API<input type="text" class="c-url" value="${esc(c.base_url || '')}" placeholder="https://esempio.com/api"></label>
        <label>Intestazione di autenticazione<input type="text" class="c-header" value="${esc(c.header || '')}" placeholder="Authorization"></label></div>
        <label>Valore dell'intestazione (facoltativo)<input type="password" class="c-secret" autocomplete="off" placeholder="${secretHint || 'Es. Bearer abc123…'}"></label>
-       <label>A cosa serve (lo legge il dot per sapere quando usarlo)<input type="text" class="c-note" maxlength="300" value="${esc(c.note || '')}" placeholder="Es. gestionale ordini: GET /orders elenca gli ordini"></label>`;
+       <label>A cosa serve (lo legge ${who} per sapere quando usarlo)<input type="text" class="c-note" maxlength="300" value="${esc(c.note || '')}" placeholder="Es. gestionale ordini: GET /orders elenca gli ordini"></label>`;
   return `<fieldset class="member conn" data-id="${esc(c.id || '')}" data-type="${esc(c.type)}">
     <div class="row"><label>${esc(CONN_LABEL[c.type])}: nome del collegamento<input type="text" class="c-name" maxlength="30" value="${esc(c.name || '')}" placeholder="${c.type === 'github' ? 'github' : 'es. gestionale'}"></label>
-    <label>Cosa può fare il dot<select class="c-mode">${modes}</select></label></div>
+    <label>Cosa può fare ${who}<select class="c-mode">${modes}</select></label></div>
     ${fields}
     <div class="buttons"><span class="spacer"></span><button type="button" class="btn danger" data-act="del-conn">Rimuovi connettore</button></div>
   </fieldset>`;

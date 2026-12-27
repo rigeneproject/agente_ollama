@@ -179,6 +179,10 @@ details.think .body { color: var(--muted); white-space: pre-wrap; font-size: 13.
 .member { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .turns { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .turn .msg.assistant + .msg.assistant { margin-top: 8px; }
+.turns:empty { display: none; }
+.swarm-composer { margin-top: 12px; }
+/* con una conversazione aperta l'elenco degli sciami si nasconde: la casella dei messaggi resta in fondo */
+#pageForm:has(#swarmRunForm) + #pageList { display: none !important; }
 .form label.switch { flex-direction: row; align-items: center; color: var(--text); }
 
 /* ---- dot ---- */
